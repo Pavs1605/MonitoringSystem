@@ -1,0 +1,14 @@
+# D14: schema managed by Liquibase. Each change is a plain SQL file, applied in this order.
+databaseChangeLog:
+  - include:
+      file: sql/001-create-sensor.sql
+      relativeToChangelogFile: true
+  - include:
+      file: sql/002-create-readings.sql
+      relativeToChangelogFile: true
+  - include:
+      file: sql/003-create-outbox.sql
+      relativeToChangelogFile: true
+  - include:
+      file: sql/004-seed-sensors.sql
+      relativeToChangelogFile: true
