@@ -1,0 +1,20 @@
+<configuration>
+    <!-- D26: INFO level, console output -->
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>%d{HH:mm:ss.SSS} %-5level [%thread] %logger{0} - %msg%n</pattern>
+        </encoder>
+    </appender>
+
+    <!-- Keep Netty / Reactor internals quiet so the sensor logs are readable -->
+    <logger name="io.netty" level="WARN"/>
+    <logger name="reactor" level="WARN"/>
+    <!-- When nothing listens on the target port, the OS answers with ICMP "port unreachable" and
+         Reactor Netty logs a WARN for every packet. Sending still continues (UDP is fire-and-forget),
+         so this noise is hidden. Set to WARN to see it. -->
+    <logger name="reactor.netty.channel.FluxReceive" level="ERROR"/>
+
+    <root level="INFO">
+        <appender-ref ref="CONSOLE"/>
+    </root>
+</configuration>
