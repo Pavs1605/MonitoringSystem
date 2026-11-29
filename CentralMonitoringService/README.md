@@ -29,7 +29,7 @@ $c = New-Object System.Net.Sockets.UdpClient; $b = [Text.Encoding]::UTF8.GetByte
 ## Settings
 
 All in `src/main/resources/application.properties`: Kafka address, group id, topics, retry count/backoff, consumer
-threads, alarm max age, WebSocket port/path, and the thresholds: required defaults per sensor type (`central.thresholds.defaults[n].*`) and optional overrides per warehouse + sensor (`central.thresholds.overrides[n].*`).
+threads, WebSocket port/path, and the thresholds: required defaults per sensor type (`central.thresholds.defaults[n].*`) and optional overrides per warehouse + sensor (`central.thresholds.overrides[n].*`).
 A new sensor of a known type is checked against its type default automatically; add an override only if it needs its own limit (D25, D38).
 
 ## Tests

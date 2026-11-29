@@ -126,7 +126,7 @@ The same diagram as plain text, for viewers that do not render Mermaid:
 | Values | Each tick moves the value by exactly ±variance, with weighted odds (`nudgeProbability`) that push it towards the threshold. The value rises to a peak of threshold + variance, falls back to the start value, and repeats. It is clamped to min and max (S-D10, S-D23, S-D38) |
 | Config | `sensor.properties`, with every setting listed for every sensor. The host is fixed to `localhost` (S-D19, S-D24) |
 | Errors | A failed send is logged at ERROR and the stream continues. The failure rate is configurable for testing, 10% by default (S-D18, S-D32) |
-| Testing aid | `DummyReceiverApp` on 13344 or 13355 logs the packets it receives (S-D29) |
+| Testing aid | `DummyReceiverApp` on 3344 or 3355 logs the packets it receives; stop the WarehouseService first (S-D29) |
 
 ### 4.2 WarehouseService
 
@@ -193,24 +193,27 @@ The same diagram as plain text, for viewers that do not render Mermaid:
 
 | Component | Port / endpoint |
 |---|---|
-| TemperatureSensor → warehouse | UDP 3344 (dummy receiver 13344) |
-| HumiditySensor → warehouse | UDP 3355 (dummy receiver 13355) |
+| TemperatureSensor → warehouse | UDP 3344 (dummy receiver: same port) |
+| HumiditySensor → warehouse | UDP 3355 (dummy receiver: same port) |
 | WarehouseService HTTP | 8080: `POST /admin/sensors/refresh`, `GET /actuator/health` |
 | PostgreSQL | 5432, database `postgres`, schema `warehouse` |
 | Kafka | 9092 (local broker) |
+| Second warehouse (profile `w2`) | UDP 4344 / 4355, HTTP 8081, database `warehouse_w2` (W-D41) |
 | CentralMonitoringService WebSocket | 9000, `/ws/readings` |
 
 ## 7. Start order for a local run
 
-1. PostgreSQL and Kafka
+1. PostgreSQL and Kafka: `docker compose up -d` from the repo root (`docker-compose.yml`: `postgres:16` on 5432, `apache/kafka:3.9.1` KRaft on 9092), or your own local installs
 2. WarehouseService (runs the Liquibase migrations and creates the topics)
 3. CentralMonitoringService
 4. MonitoringClient
 5. TemperatureSensor and HumiditySensor
 
+Step-by-step test of the complete flow (manual UDP commands, expected logs, Fahrenheit, DB and Kafka checks): root [README.md](README.md#test-the-complete-flow).
+
 ## 8. Known limits and future improvements
 
-- One warehouse instance. Several instances would need the poller to coordinate, for example with ShedLock or `FOR UPDATE SKIP LOCKED`.
+- One instance per warehouse (a second warehouse `w2` is supported, W-D41). Several instances of the *same* warehouse would need the poller to coordinate, for example with ShedLock or `FOR UPDATE SKIP LOCKED`.
 - No alert when a sensor stops sending (staleness).
 - Bad-packet logging is not rate-limited.
 - The live feed has no catch-up for clients that were disconnected.

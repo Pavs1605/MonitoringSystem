@@ -30,9 +30,15 @@ class PacketParserTest {
         assertThat(parser.parse("sensor_id=t2; value=-4")).isEqualTo(new ParsedPacket("t2", "-4"));
     }
 
-    @Test
-    void ignoresTrailingNewlineFromNetcat() {
-        assertThat(parser.parse("sensor_id=t1; value=30\n")).isEqualTo(new ParsedPacket("t1", "30"));
+    @ParameterizedTest // D8: netcat / echo add a line ending (\n on Linux/macOS, \r\n on Windows)
+    @ValueSource(strings = {
+            "sensor_id=t1; value=30\n",
+            "sensor_id=t1; value=30\r\n",
+            "sensor_id=t1; value=30\r",
+            "sensor_id=t1; value=30 \n"     // trailing space before the newline
+    })
+    void acceptsTrailingLineEndingFromNetcat(String payload) {
+        assertThat(parser.parse(payload)).isEqualTo(new ParsedPacket("t1", "30"));
     }
 
     @ParameterizedTest

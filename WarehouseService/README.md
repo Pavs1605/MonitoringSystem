@@ -17,7 +17,11 @@ Prerequisites (settings in `src/main/resources/application.properties`):
    Liquibase creates the tables and seeds sensors t1, t2 (TEMPERATURE, CELSIUS) and h1, h2 (HUMIDITY, PERCENT).
    The warehouse creates the Kafka topics on startup.
 2. Start the senders (TemperatureSensor / HumiditySensor apps) with their default ports 3344 / 3355,
-   or send one packet by hand (PowerShell):
+   or send one packet by hand with netcat (a trailing newline is accepted, D8):
+   ```
+   echo sensor_id=t1; value=36 | ncat -u localhost 3344
+   ```
+   (`ncat` comes with Nmap on Windows; on Linux/macOS: `echo "sensor_id=t1; value=36" | nc -u -w1 localhost 3344`), or with PowerShell:
    ```
    $c = New-Object System.Net.Sockets.UdpClient; $b = [Text.Encoding]::UTF8.GetBytes("sensor_id=t1; value=36"); $c.Send($b, $b.Length, "localhost", 3344)
    ```
@@ -45,6 +49,8 @@ KafkaTemplate). Coverage report: `target/site/jacoco/index.html`.
 ## Settings
 
 `warehouse.id` (default `w1`) is sent in every Kafka message and used in the message key `<warehouseId>:<sensorId>`.
+
+Second warehouse: run with `--spring.profiles.active=w2` (`application-w2.properties`: id `w2`, HTTP 8081, UDP 4344/4355, database `warehouse_w2`). See the root README, "Second warehouse" (D41).
 
 
 All settings are in `src/main/resources/application.properties` (ports, host, pool size, poll interval, batch size,

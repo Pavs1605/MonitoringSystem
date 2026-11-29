@@ -52,6 +52,16 @@ class UdpToDatabaseIntegrationTest extends IntegrationTestBase {
     }
 
     @Test
+    void netcatLineEndingsAreAccepted() throws Exception { // D8: echo ... | nc -u adds \n (\r\n on Windows)
+        send("TEMPERATURE", "sensor_id=t1; value=36\n");
+        send("TEMPERATURE", "sensor_id=t2; value=37\r\n");
+
+        await().atMost(Duration.ofSeconds(5)).until(() -> count("readings") == 2);
+        assertThat(jdbc.queryForList("select value from readings order by value", String.class))
+                .containsExactly("36", "37");
+    }
+
+    @Test
     void humidityListenerStoresHumidityReadings() throws Exception {
         send("HUMIDITY", "sensor_id=h2; value=55");
 

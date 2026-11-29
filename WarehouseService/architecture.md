@@ -33,7 +33,7 @@ Other relevant points from the brief:
 |---|---|---|
 | D1 | Warehouse Service is a **Spring Boot** application, **Java 21**, **Maven**. | Spring Boot gives transactions, JPA, Liquibase, Kafka and configuration out of the box; Java 21 and Maven match the senders. |
 | D2 | The warehouse is a **collector / gateway that also stores reading history**. **Threshold checks and alarms belong to the Central Monitoring Service**, not the warehouse. | One place owns threshold logic; the warehouse stays simple and does not need to know thresholds. |
-| D3 | **Single warehouse instance** for now. | Enough for the brief; multiple instances are a future improvement (section 9). |
+| D3 | **One instance per warehouse.** Each physical warehouse runs its own WarehouseService with its own `warehouse.id`, ports and database (D41). Several instances for the *same* warehouse are a future improvement (section 9). | Enough for the brief; the outbox poller does not coordinate between instances. |
 
 ### UDP listeners
 
@@ -48,7 +48,7 @@ Other relevant points from the brief:
 
 | # | Decision | Reason |
 |---|---|---|
-| D8 | **Strict brief format** (`sensor_id=<id>; value=<number>`); number parsing per D31. | Matches the brief's format. |
+| D8 | **Strict brief format** (`sensor_id=<id>; value=<number>`); number parsing per D31. Leading/trailing whitespace is stripped before the check, so a trailing line ending from netcat/echo (`\n`, `\r\n`) is accepted. | Matches the brief's format. The brief suggests netcat, and `echo "..." \| nc -u` adds a newline; tested in `PacketParserTest` and `UdpToDatabaseIntegrationTest` (2026-11-29). |
 | D9 | A packet is **validated in code before it is saved to the DB**: (a) format, (b) the sensor id exists in the **in-memory sensor cache** (D30) and its type matches the listening port (per-port allow-list), (c) the **value type matches what that sensor expects** (numeric for temperature and humidity). A packet that fails any check is dropped (D11). | Stops junk and unknown senders from entering the database; the type check also catches a sensor sending to the wrong port; the value check means only valid values reach storage. |
 | D10 | **No min/max range check in the warehouse.** | Thresholds are Central's job (D2); dropping out-of-range values here could hide real alarms. |
 | D11 | **Invalid packets are dropped** and logged at **WARN** with the payload **truncated to ~100 characters**; the listener stream continues. | UDP has no reply channel, so there is nobody to send an error to. Truncation keeps a huge or garbage packet from bloating the log. Known limitation: a flood of bad packets floods the log (rate-limited logging is a future improvement). |
@@ -111,6 +111,12 @@ Other relevant points from the brief:
 | # | Decision | Reason |
 |---|---|---|
 | D40 | A **retryable** Kafka failure never ends a row: it stays `pending`, `retry_count` + 1, and `next_attempt_at = now + backoff` (1 s, 2 s, 4 s … max 60 s, configurable). The poller claims `pending` rows with `next_attempt_at <= now` only. `failed` + DLQ is only for **non-retryable** errors (serialisation, record too large). A configurable `give-up-after` (24 h) marks a row that is still unsent `failed` with an ERROR log. New Liquibase changeset `005-outbox-next-attempt.sql` adds the column (existing rows get `created_at`) and replaces the status index with `(status, next_attempt_at)`. | With the old 3 × 1 s retries a Kafka outage of a few seconds turned rows `failed` for good (the DLQ is on the same broker, and nothing re-drove them), so readings never reached Central. Now nothing is lost while Kafka is down and the no-loss guarantee from D18 holds. An end-of-day re-drive was rejected because alarms would arrive hours late. Trade-off: a sensor's readings can be published out of order around a retry (ordering is best effort, D12). |
+
+### Second warehouse (added 2026-11-29)
+
+| # | Decision | Reason |
+|---|---|---|
+| D41 | A second warehouse is the **same service with the `w2` profile** (`application-w2.properties`): `warehouse.id=w2`, HTTP 8081, UDP 4344/4355, database `warehouse_w2` (same `warehouse` schema inside). Everything else is inherited. Both warehouses publish to the same topics; the key `w2:t1` keeps the sensors apart (Central D39). | No code change: every per-warehouse setting is already a property. A separate database (not a second schema) is used because the Liquibase SQL files name the `warehouse` schema. |
 
 ## 4. Components
 
@@ -188,5 +194,4 @@ Already decided for the Kafka step (2026-11-28):
 
 - Sensor health / staleness check in Central (alert when a sensor stops sending).
 - Multiple warehouse instances with poller coordination (ShedLock, or `SELECT ... FOR UPDATE SKIP LOCKED`).
-- `sensor_id` key collisions across multiple warehouses.
 - Rate-limited logging for bad packets.

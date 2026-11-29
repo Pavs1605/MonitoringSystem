@@ -26,7 +26,7 @@ Already-accepted limitations (not repeated as findings): UDP loss under overload
 | R2 | Warehouse Service collects data from sensors and sends it to Central | Met | UDP → validate → `readings` + `outbox` in one transaction → Kafka (`PacketHandler`, `ReadingService`, `OutboxPoller`). |
 | R3 | Central is configured with thresholds for temperature and humidity | Met | Required defaults per sensor type plus optional per warehouse + sensor overrides (F4, resolved). |
 | R4 | Central raises an alarm when a measurement crosses its threshold, visible in logs/console | **Met** | A WARN line is logged for every reading above its threshold, however late it arrives (F3 resolved) and for any warehouse+sensor via type defaults (F4 resolved). |
-| R5 | Central oversees **multiple warehouses** | Partial | `warehouseId` is in the message, the key and the threshold key, so the model supports it. Nothing shows a second warehouse running. A second instance needs its own database, because the Liquibase SQL hard-codes the `warehouse.` schema (F15). |
+| R5 | Central oversees **multiple warehouses** | **Met** (2026-11-29) | `warehouseId` is in the message, the key and the threshold key. A second warehouse runs with the `w2` profile (W-D41, root README step 9). A second instance needs its own database, because the Liquibase SQL hard-codes the `warehouse.` schema (F15). |
 | R6 | Sensor types: temperature, humidity | Met | Sensor table seed, two listeners, `Unit` enum. |
 | R7 | Measurements sent via UDP | Met | Reactor Netty `UdpClient` / `UdpServer`. |
 | R8 | Temperature on UDP 3344, syntax `sensor_id=t1; value=30`, threshold 35 °C | Met | `PacketParser` regex, `warehouse.udp.listeners[0].port=3344`, threshold 35 CELSIUS, strictly greater (W-D8, C-D26). |
@@ -189,6 +189,8 @@ Interviewers often read the docs first, so these matter for credibility:
   - (a) Remove the `warehouse.` prefix from the SQL and rely on `default-schema` / `currentSchema`.
   - (b) A Liquibase `${schema}` changelog parameter.
   - (c) Keep it and document "one database per warehouse".
+
+> **Status (2026-11-29):** the second-warehouse demo (W-D41) uses (c), a separate database `warehouse_w2`, so no SQL change was needed. (a) or (b) are still open if one shared database is wanted.
 
 ### Nits
 - `UdpListeners.java:60`: `.<Connection>map(connection -> connection)` does nothing.

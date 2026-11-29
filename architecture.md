@@ -59,7 +59,7 @@ Other relevant points from the brief:
 | D26 | **Logging: INFO level to the console**, with enough log statements to follow what's happening (e.g. each value sent per sensor). |
 | D27 | Build tool: **Maven** (both projects). |
 | D28 | **Testing order:** senders are tested tonight (2026-11-27), receivers tomorrow. Approach: dummy receiver (D29). |
-| D29 | **Testing tonight: each sender app includes a dummy UDP receiver** used only to verify that packets are actually sent and arrive (the real Warehouse receivers come tomorrow). It is a **small runnable listener inside each app** that **just logs each packet** it receives (INFO, D26), so you can watch packets arrive live. TemperatureSensor's dummy and HumiditySensor's dummy each listen on their **own configurable dummy port** (property in each app's properties file), so they never clash with each other or with tomorrow's real Warehouse receivers. For testing, the sender's target port is set to the dummy's port. |
+| D29 | **Testing tonight: each sender app includes a dummy UDP receiver** used only to verify that packets are actually sent and arrive (the real Warehouse receivers come tomorrow). It is a **small runnable listener inside each app** that **just logs each packet** it receives (INFO, D26), so you can watch packets arrive live. TemperatureSensor's dummy and HumiditySensor's dummy each listen on their **own configurable dummy port** (property in each app's properties file), so they never clash with each other or with tomorrow's real Warehouse receivers. For testing, the sender's target port is set to the dummy's port. *(Revised 2026-11-29, REVIEW F6: the dummy ports are now 3344/3355, the same as the WarehouseService, so the two cannot run at the same time.)* |
 | D30 | **One `variance` setting per sensor** serves both purposes: the exact per-tick step (D38, ±variance) and the overshoot above the threshold (D23, peak = threshold + variance). |
 | D31 | **After the peak, the value walks back down gradually** over several ticks (±variance steps with reversed odds, D38) until it reaches the start value; no abrupt jump. |
 | D32 | **Random send-failure injection (testing):** the sender can randomly fail some sends on purpose, to verify that failures are logged and that the stream continues (D18). **Failure rate: 10%** of sends, **configured per sensor** (D13/D24). A failure mimics a real sensor that sometimes fails to send: a **simulated error is raised before sending** (the datagram is not sent), which runs the real error-handling path (D18). **Failed sends are always logged at ERROR** with sensor id and time, e.g. `Failed to send data from sensorId t1 at 20:52:24`. **No separate on/off flag:** `failureRate=0` means no failures. |
@@ -74,7 +74,7 @@ Other relevant points from the brief:
 
 - **Nudge (D16, D38):** weighted odds on an exact ±variance step – see D38. `nudgeProbability` is a per-sensor setting (confirmed by Pavithra).
 - **Peak capped at max:** if threshold + variance is above `max`, the value turns at `max` (otherwise it would never reach the peak and never fall).
-- **Default ports vs dummy:** sensors target 3344/3355 by default (D17); the dummy listens on 13344/13355 (D29). For tonight's check, point the sensor ports at the dummy port (see README.md).
+- **Default ports vs dummy:** sensors target 3344/3355 by default (D17). The dummy listens on the same 3344/3355 (`dummy.receiver.port`, revised 2026-11-29, REVIEW F6), so no sensor change is needed; stop the WarehouseService first (see README.md).
 
 ## 4. Sensor Simulator (sender)
 
