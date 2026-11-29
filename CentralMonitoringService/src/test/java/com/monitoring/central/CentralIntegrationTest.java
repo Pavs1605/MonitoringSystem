@@ -81,10 +81,11 @@ class CentralIntegrationTest {
     }
 
     @Test
-    void readingAboveThresholdReachesTheClientAsAlarm() throws Exception {
+    void readingAboveThresholdReachesTheClientAsReadingThenAlarm() throws Exception { // D7
         producer.send(TEMPERATURE_TOPIC, "w1:t1", json("w1", "t1", "36", "CELSIUS")).get();
 
-        JsonNode message = awaitMessageFor("t1");
+        assertThat(awaitMessageFor("t1", "READING").has("threshold")).isFalse();
+        JsonNode message = awaitMessageFor("t1", "ALARM");
         assertThat(message.get("messageType").asText()).isEqualTo("ALARM");
         assertThat(message.get("warehouseId").asText()).isEqualTo("w1");
         assertThat(message.get("value").asText()).isEqualTo("36");
@@ -109,6 +110,15 @@ class CentralIntegrationTest {
         assertThat(awaitMessageFor("t2").get("value").asText()).isEqualTo("20");
         await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
                 assertThat(committedOffset(TEMPERATURE_TOPIC)).isEqualTo(endOffset(TEMPERATURE_TOPIC)));
+    }
+
+    private JsonNode awaitMessageFor(String sensorId, String messageType) throws Exception {
+        String type = "\"messageType\":\"" + messageType + "\"";
+        await().atMost(Duration.ofSeconds(10)).until(() -> received.stream()
+                .anyMatch(m -> m.contains("\"" + sensorId + "\"") && m.contains(type)));
+        String text = received.stream().filter(m -> m.contains("\"" + sensorId + "\"") && m.contains(type))
+                .findFirst().orElseThrow();
+        return objectMapper.readTree(text);
     }
 
     private JsonNode awaitMessageFor(String sensorId) throws Exception {

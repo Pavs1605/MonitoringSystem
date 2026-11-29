@@ -2,6 +2,7 @@ package com.monitoring.central.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -60,10 +61,20 @@ class ReadingProcessorTest {
     }
 
     @Test
+    void alarmIsPublishedRightAfterItsReading() { // D7: READING always, then ALARM on a breach
+        processor.process(temperature("w1", "t1", "36", "CELSIUS", NOW));
+
+        List<FeedMessage> sent = publishedAll();
+        assertThat(sent).extracting(FeedMessage::messageType).containsExactly(MessageType.READING, MessageType.ALARM);
+        assertThat(sent.get(0).threshold()).isNull();
+        assertThat(sent.get(0).readingId()).isEqualTo(sent.get(1).readingId());
+    }
+
+    @Test
     void valueEqualToThresholdIsOnlyAReading() { // D26: strictly greater
         processor.process(temperature("w1", "t1", "35", "CELSIUS", NOW));
 
-        assertThat(published().messageType()).isEqualTo(MessageType.READING);
+        assertThat(publishedAll()).extracting(FeedMessage::messageType).containsExactly(MessageType.READING);
     }
 
     @Test
@@ -169,9 +180,16 @@ class ReadingProcessorTest {
         return new ReadingMessage(UUID.randomUUID(), warehouseId, sensorId, "TEMPERATURE", value, unit, receivedAt);
     }
 
-    private FeedMessage published() {
+    /** Every message sent to the feed, in order. */
+    private List<FeedMessage> publishedAll() {
         ArgumentCaptor<FeedMessage> captor = ArgumentCaptor.forClass(FeedMessage.class);
-        verify(feed).publish(captor.capture());
-        return captor.getValue();
+        verify(feed, atLeastOnce()).publish(captor.capture());
+        return captor.getAllValues();
+    }
+
+    /** The last message sent to the feed (the ALARM when there is one). */
+    private FeedMessage published() {
+        List<FeedMessage> all = publishedAll();
+        return all.get(all.size() - 1);
     }
 }

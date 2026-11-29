@@ -124,7 +124,7 @@ powershell -c "$c=New-Object Net.Sockets.UdpClient; $b=[Text.Encoding]::UTF8.Get
 |---|---|---|
 | WarehouseService | `INFO ... Stored TEMPERATURE reading <uuid> : sensor_id=t1; value=30`, then `Processed batch of 1 outbox rows` | same (the warehouse does not check thresholds) |
 | CentralMonitoringService | `INFO ... Reading w1 t1 TEMPERATURE = 30 CELSIUS at <receivedAt>` | the INFO line, then `WARN ... ******* w1 t2 sensor value 36 CELSIUS has crossed threshold 35 CELSIUS on <receivedAt> *******` |
-| MonitoringClient | `Received: {"messageType":"READING","readingId":"<uuid>","warehouseId":"w1","sensorId":"t1",...}` | `Received: {"messageType":"ALARM",...,"threshold":35,"thresholdUnit":"CELSIUS"}` |
+| MonitoringClient | `Received: {"messageType":"READING","readingId":"<uuid>","warehouseId":"w1","sensorId":"t1",...}` | two lines for the same `readingId`: the READING, then `Received: {"messageType":"ALARM",...,"threshold":35,"thresholdUnit":"CELSIUS"}` |
 
 ### 5. Invalid input (dropped at the warehouse)
 

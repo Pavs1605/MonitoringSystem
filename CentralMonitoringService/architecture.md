@@ -22,7 +22,7 @@ Warehouse ──Kafka──> Central Monitoring Service ──WebSocket──> M
                          -> map JSON to DTO, validate
                          -> threshold check
                          -> log READING / ALARM          (brief's required output)
-                         -> emit into Reactor sink -> WebFlux WebSocket -> clients
+                         -> emit READING (+ ALARM on a breach) into Reactor sink -> WebFlux WebSocket -> clients
                          -> commit offset (AckMode.RECORD)
 ```
 
@@ -62,7 +62,7 @@ Warehouse ──Kafka──> Central Monitoring Service ──WebSocket──> M
 |----|----------|--------|
 | D8 | Live feed transport: WebSocket. | Push-based live feed. |
 | D22 | Central's WebSocket side uses Spring WebFlux. The listener emits each READING/ALARM into a Reactor sink, which the WebFlux WebSocket handler streams to clients; emitting does not block. | The WebSocket stays non-blocking even though the Kafka listener is blocking. |
-| D7 | Feed (WebSocket) messages: `messageType` = READING or ALARM; `sensorType` = TEMPERATURE / HUMIDITY. READING: readingId, warehouseId, sensorId, sensorType, unit, value, receivedAt, messageType. ALARM: the same plus threshold and thresholdUnit (always sent). | messageType tells readings and alarms apart; readingId uniquely identifies a reading; warehouseId says where; thresholdUnit makes the alarm unambiguous. |
+| D7 | Feed (WebSocket) messages: `messageType` = READING or ALARM; `sensorType` = TEMPERATURE / HUMIDITY. READING: readingId, warehouseId, sensorId, sensorType, unit, value, receivedAt, messageType. ALARM: the same plus threshold and thresholdUnit (always sent). **Every valid reading is pushed as a READING; a reading above its threshold is also pushed as an ALARM right after its READING** (same readingId). *(Revised 2026-11-29: before, the ALARM replaced the READING.)* | messageType tells readings and alarms apart; readingId uniquely identifies a reading; warehouseId says where; thresholdUnit makes the alarm unambiguous. |
 
 ### MonitoringClient
 | #  | Decision | Reason |
@@ -111,7 +111,7 @@ None.
 
 - Code: package `com.monitoring.central` (config, dto, kafka, service, websocket). Code comments cite the D-numbers.
 - Order of checks in `ReadingProcessor`: missing field (D19) -> unknown unit / non-numeric value (D27) -> log READING ->
-  no threshold (D38) -> unit of another kind than the threshold -> `>` threshold (D26) -> ALARM (no age check, D30).
+  no threshold (D38) -> unit of another kind than the threshold -> push READING -> `>` threshold (D26) -> ALARM (no age check, D30).
 - D18: `ErrorHandlingDeserializer` + `JsonDeserializer`; `DefaultErrorHandler` does not retry a deserialization error.
 - D31: `DefaultErrorHandler` with `FixedBackOff(3 s, 3)`; after the last retry the record is logged and its offset committed.
 - D22/D35: `Sinks.many().multicast().directBestEffort()`; with no client the message is dropped from the feed (D4).

@@ -111,8 +111,8 @@ The same diagram as plain text, for viewers that do not render Mermaid:
 5. Central's `@KafkaListener` receives the record. ReadingProcessor validates it and looks up the threshold for `w1` + `t1`. It converts the value to the threshold's unit if needed and compares it with the threshold.
 6. Central logs `Reading w1 t1 TEMPERATURE = 36 CELSIUS ...` at INFO. Because 36 > 35, it also logs at WARN:
    `******* w1 t1 sensor value 36 CELSIUS has crossed threshold 35 CELSIUS on <receivedAt> *******`
-7. Central pushes an `ALARM` message to every connected WebSocket client and commits the Kafka offset.
-8. MonitoringClient logs the ALARM it received.
+7. Central pushes a `READING` message, then an `ALARM` message for the same `readingId`, to every connected WebSocket client and commits the Kafka offset.
+8. MonitoringClient logs both messages it received.
 
 ## 4. Components
 
@@ -168,7 +168,7 @@ The same diagram as plain text, for viewers that do not render Mermaid:
 | Late data | Every reading above its threshold raises an ALARM, however late it arrives (restart, lag, outbox backlog, replay after an offset reset). The alarm carries `receivedAt`, so the client decides how to show an old one (C-D30) |
 | Alarm output | WARN line, for example `******* w1 t1 sensor value 100 FAHRENHEIT (37.8 CELSIUS) has crossed threshold 35 CELSIUS on <receivedAt> *******` (C-D29) |
 | Live feed | Each message is emitted into a Reactor sink and broadcast to every client on `ws://<host>:9000/ws/readings`. Messages sent while no client is connected are lost from the feed, which is accepted (C-D4, C-D8, C-D22, C-D34, C-D35) |
-| Feed message | `messageType` (READING or ALARM), `readingId`, `warehouseId`, `sensorId`, `sensorType`, `value`, `unit`, `receivedAt`. An ALARM also carries `threshold` and `thresholdUnit` (C-D7) |
+| Feed message | `messageType` (READING or ALARM), `readingId`, `warehouseId`, `sensorId`, `sensorType`, `value`, `unit`, `receivedAt`. Every valid reading is sent as a READING; a reading above its threshold is also sent as an ALARM right after it, which also carries `threshold` and `thresholdUnit` (C-D7) |
 
 ### 4.5 MonitoringClient
 

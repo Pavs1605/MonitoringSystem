@@ -21,7 +21,8 @@ import org.springframework.stereotype.Service;
  *       type with no default (e.g. a new type): WARN, no check, still logged and pushed as READING.</li>
  *   <li>D30: every over-threshold reading raises an ALARM, however old it is; the client judges age by receivedAt.</li>
  *   <li>D26/D27: value converted to the threshold's unit; ALARM when value > threshold.</li>
- *   <li>D3/D29: every READING is logged at INFO, every ALARM at WARN, and both are pushed to the feed.</li>
+ *   <li>D3/D7/D29: every valid reading is logged at INFO and pushed to the feed as a READING; a reading above its
+ *       threshold is also logged at WARN and pushed as an ALARM right after its READING.</li>
  * </ol>
  */
 @Slf4j
@@ -69,10 +70,10 @@ public class ReadingProcessor {
                     reading.readingId(), unit.get(), threshold.get().unit());
             return;
         }
+        // D7/D3: every valid reading goes to the feed as a READING; a breach adds an ALARM right after it
+        feed.publish(FeedMessage.reading(reading));
         if (comparable.get().compareTo(threshold.get().value()) > 0) {
             raiseAlarm(reading, unit.get(), comparable.get(), threshold.get());
-        } else {
-            feed.publish(FeedMessage.reading(reading));
         }
     }
 
