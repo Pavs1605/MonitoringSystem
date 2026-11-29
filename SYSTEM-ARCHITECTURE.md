@@ -6,7 +6,7 @@ The full decision logs are kept in each project's own document:
 | Part | Detailed decision log |
 |---|---|
 | Sensor simulators (TemperatureSensor, HumiditySensor) | [architecture.md](architecture.md) (D1–D38) |
-| WarehouseService | [WarehouseService/architecture.md](WarehouseService/architecture.md) (D1–D39) |
+| WarehouseService | [WarehouseService/architecture.md](WarehouseService/architecture.md) (D1–D40) |
 | CentralMonitoringService and MonitoringClient | [CentralMonitoringService/architecture.md](CentralMonitoringService/architecture.md) (D1–D39) |
 
 D-numbers below refer to those documents. Each document numbers its decisions separately: **S-D** = sensors, **W-D** = warehouse, **C-D** = central.
@@ -34,7 +34,7 @@ flowchart LR
         U2["UDP listener :3355"]
         PH["Packet handler<br/>parse + validate<br/>(sensor cache)"]
         RS["ReadingService<br/>@Transactional<br/>reading + outbox row"]
-        OP["Outbox poller<br/>every 1 s, batch 200,<br/>3 retries x 1 s"]
+        OP["Outbox poller<br/>every 1 s, batch 200,<br/>retry with backoff 1 s..60 s"]
     end
 
     DB[("PostgreSQL<br/>schema warehouse<br/>sensor, readings, outbox")]
@@ -63,7 +63,7 @@ flowchart LR
     DB --> OP
     OP -- "key w1:t1, JSON" --> KT
     OP --> KH
-    OP -. "after last retry" .-> KD
+    OP -. "non-retryable only" .-> KD
     KT --> KL
     KH --> KL
     KL --> RP
@@ -83,7 +83,7 @@ The same diagram as plain text, for viewers that do not render Mermaid:
  │   ─> @Transactional: INSERT reading + INSERT outbox ──────> PostgreSQL (schema warehouse)
  │ Outbox poller (1 s) <──────────────────────────────────────┘
  └───────────────┬────────────────────────────────────────┘
-                 │ Kafka, key "w1:t1", JSON (retry 3 x 1 s, then *_dlq)
+                 │ Kafka, key "w1:t1", JSON (retry 1 s..60 s until Kafka is back; *_dlq for bad messages)
                  v
    readings_sensor_temperature_topic / readings_sensor_humidity_topic
                  │
@@ -140,7 +140,7 @@ The same diagram as plain text, for viewers that do not render Mermaid:
 | Threading | The Netty event loop never blocks. The JPA save runs on virtual threads through `Mono.fromCallable(...).subscribeOn(...)`, and a per-packet `onErrorResume` keeps the listener alive (W-D22–D25) |
 | Storage | PostgreSQL, schema `warehouse`, with tables `sensor` (reference data seeded by Liquibase, sensor type and unit), `readings` (UUID v7, `value` as VARCHAR) and `outbox`. No unit conversion (W-D27–D35) |
 | Reliability | Outbox pattern: the reading row and the outbox row are written in one transaction (W-D18) |
-| Publishing | The outbox poller runs every 1 s and reads batches of 200. It sends in parallel, retries 3 times with 1 s between tries, then marks the row `failed` and sends it to `<topic>_dlq`. Rows stuck `in_progress` for over 10 s go back to pending (W-§8) |
+| Publishing | The outbox poller runs every 1 s and reads batches of 200 rows that are due. It sends in parallel, one attempt per row. A broker or network failure keeps the row `pending` and retries it after 1 s, 2 s, 4 s … up to 60 s, until Kafka is back. Only a message that can never be sent (not serialisable, too large) is marked `failed` and copied to `<topic>_dlq`. A row still unsent after 24 h is marked `failed` with an ERROR log. Rows stuck `in_progress` for over 10 s go back to pending (W-§8, W-D40) |
 | Kafka contract | One topic per sensor type, `readings_sensor_<type>_topic`, key `<warehouseId>:<sensorId>`, JSON `{readingId, warehouseId, sensorId, sensorType, value, unit, receivedAt}` (W-§8, C-D36, C-D39) |
 | Admin / health | `POST /admin/sensors/refresh` reloads the sensor cache, and Actuator provides `health` (W-D34, W-D39) |
 
@@ -161,9 +161,9 @@ The same diagram as plain text, for viewers that do not render Mermaid:
 | Stack | Spring Boot 3.5, Spring Kafka `@KafkaListener`, Spring WebFlux (WebSocket), Java 21 virtual threads app-wide. Reactor Kafka was rejected because it is discontinued (C-D12, C-D22, C-D23) |
 | Consuming | Group `central-monitoring-service`. Offsets are committed per record after processing (`AckMode.RECORD`), which is at-least-once, so duplicates are accepted. `auto.offset.reset=earliest`. One ordered consumer thread by default, configurable (C-D14–D17, C-D20, C-D21, C-D32, C-D33) |
 | Bad input | Unparseable JSON, missing fields, unknown units and non-numeric values are logged and skipped without retry. Other errors are retried 3 times with 3 s between tries, then logged and skipped (C-D18, C-D19, C-D27, C-D31) |
-| Thresholds | Configured per warehouse + sensor (`central.thresholds[...]`): t1 and t2 at 35 CELSIUS, h1 and h2 at 50 PERCENT. A reading from a pair with no threshold gets a WARN log and is still pushed as a READING (C-D25, C-D38) |
+| Thresholds | Required default per sensor type (`central.thresholds.defaults[...]`): TEMPERATURE 35 CELSIUS, HUMIDITY 50 PERCENT. Optional override per warehouse + sensor (`central.thresholds.overrides[...]`) wins over the default. Only a sensor type with no default gets a WARN log and is pushed as READING without a check (C-D25, C-D38) |
 | Check | The value is converted to the threshold's unit (CELSIUS, FAHRENHEIT, PERCENT). An ALARM needs a value **strictly greater** than the threshold, and every reading above it raises its own alarm (C-D26–D28) |
-| Stale data | A reading older than `central.alarm.max-age` (5 min) never raises an ALARM, so replays after an offset reset do not log old alarms (C-D30) |
+| Late data | Every reading above its threshold raises an ALARM, however late it arrives (restart, lag, outbox backlog, replay after an offset reset). The alarm carries `receivedAt`, so the client decides how to show an old one (C-D30) |
 | Alarm output | WARN line, for example `******* w1 t1 sensor value 100 FAHRENHEIT (37.8 CELSIUS) has crossed threshold 35 CELSIUS on <receivedAt> *******` (C-D29) |
 | Live feed | Each message is emitted into a Reactor sink and broadcast to every client on `ws://<host>:9000/ws/readings`. Messages sent while no client is connected are lost from the feed, which is accepted (C-D4, C-D8, C-D22, C-D34, C-D35) |
 | Feed message | `messageType` (READING or ALARM), `readingId`, `warehouseId`, `sensorId`, `sensorType`, `value`, `unit`, `receivedAt`. An ALARM also carries `threshold` and `thresholdUnit` (C-D7) |

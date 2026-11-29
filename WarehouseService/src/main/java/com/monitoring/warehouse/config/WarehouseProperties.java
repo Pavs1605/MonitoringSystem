@@ -21,9 +21,13 @@ public record WarehouseProperties(String id, Udp udp, Outbox outbox, Kafka kafka
     public record Listener(String sensorType, int port) {
     }
 
-    /** D19 and the Kafka-step decisions: poll interval, batch 200, 3 retries, 1 s backoff, 10 s stuck timeout. */
-    public record Outbox(Duration pollInterval, int batchSize, int maxRetries,
-                         Duration retryBackoff, Duration stuckTimeout) {
+    /**
+     * D19 and the Kafka-step decisions: poll interval, batch 200, 10 s stuck timeout.
+     * Review F2: a retryable failure is retried with an exponential backoff (initial, doubling, capped at max)
+     * until it succeeds; a row older than giveUpAfter is marked failed instead. giveUpAfter null = never give up.
+     */
+    public record Outbox(Duration pollInterval, int batchSize, Duration retryInitialBackoff,
+                         Duration retryMaxBackoff, Duration giveUpAfter, Duration stuckTimeout) {
     }
 
     /** Topic per sensor type (readings_sensor_&lt;type&gt;_topic) and its DLQ (topic + "_dlq"). */

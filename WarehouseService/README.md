@@ -48,4 +48,4 @@ KafkaTemplate). Coverage report: `target/site/jacoco/index.html`.
 
 
 All settings are in `src/main/resources/application.properties` (ports, host, pool size, poll interval, batch size,
-retries, backoff, stuck-row timeout, topic naming, partitions).
+retry backoff (initial / max), give-up-after, stuck-row timeout, topic naming, partitions).

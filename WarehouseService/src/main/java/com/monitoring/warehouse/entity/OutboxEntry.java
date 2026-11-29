@@ -35,6 +35,10 @@ public class OutboxEntry {
     @Column(name = "last_updated_at", nullable = false)
     private Instant lastUpdatedAt;
 
+    /** Review F2: earliest time the poller may claim this row (now on insert, later after a retryable failure). */
+    @Column(name = "next_attempt_at", nullable = false)
+    private Instant nextAttemptAt;
+
     protected OutboxEntry() {
         // for JPA
     }
@@ -46,6 +50,7 @@ public class OutboxEntry {
         this.status = OutboxStatus.PENDING;
         this.createdAt = now;
         this.lastUpdatedAt = now;
+        this.nextAttemptAt = now;
     }
 
     public static OutboxEntry pending(UUID id, UUID readingId, Instant now) {
@@ -74,5 +79,9 @@ public class OutboxEntry {
 
     public Instant getLastUpdatedAt() {
         return lastUpdatedAt;
+    }
+
+    public Instant getNextAttemptAt() {
+        return nextAttemptAt;
     }
 }

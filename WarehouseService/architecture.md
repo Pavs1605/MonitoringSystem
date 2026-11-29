@@ -78,8 +78,8 @@ Other relevant points from the brief:
 |---|---|---|
 | D18 | **Outbox pattern.** The handler calls a service method that inserts the **reading row and an outbox row in one `@Transactional`**. **No Kafka send in this path.** | Prevents loss: either both rows are committed or neither is. Chosen over parallel writes (DB + Kafka) and Kafka-first, which can lose or diverge when one side fails. **The no-loss guarantee starts once the reading is committed.** |
 | D19 | A **poller / scheduler** with a **configurable interval** publishes outbox rows to Kafka later (designed in the Kafka step). | Keeps the receive path fast and independent of Kafka being up. |
-| D28 | **One generic `outbox` table** for all sensor types. Columns: `id` (UUID), `reading_id` (**FK to `readings.id`**), `retry_count`, `status` (D20), `created_at`, `last_updated_at`. **No payload copy:** the poller reads the reading and the sensor config through the reference id (joins `readings` and `sensor`). | No data is replicated in two places. The poller reads one table, and adding a sensor type needs no schema change. |
-| D20 | Outbox **status column**: `pending` / `in_progress` / `sent` / `failed`. | Tracks each row's publishing state for the poller; `failed` marks rows that ran out of retries (Kafka step). |
+| D28 | **One generic `outbox` table** for all sensor types. Columns: `id` (UUID), `reading_id` (**FK to `readings.id`**), `retry_count`, `status` (D20), `created_at`, `last_updated_at`, `next_attempt_at` (added 2026-11-29, D40). **No payload copy:** the poller reads the reading and the sensor config through the reference id (joins `readings` and `sensor`). | No data is replicated in two places. The poller reads one table, and adding a sensor type needs no schema change. |
+| D20 | Outbox **status column**: `pending` / `in_progress` / `sent` / `failed`. | Tracks each row's publishing state for the poller. `failed` marks rows that can never be sent (non-retryable error) or that are still unsent after `give-up-after` (D40). A broker outage does **not** make a row `failed`. |
 | D21 | **Kafka message key = `sensor_id`**; the reading UUID travels in the message body/header. *(Superseded 2026-11-29 by Central D39: key = `<warehouseId>:<sensorId>`, e.g. `w1:t1`; the message also carries `warehouseId` from `warehouse.id` (Central D36).)* | Same sensor → same partition; the UUID lets Central detect duplicates (D17). |
 
 ### Threading
@@ -106,12 +106,18 @@ Other relevant points from the brief:
 | D38 | **Unit tests for parsing and validation** (D8, D9). | Covers the rules that decide whether a packet is accepted. *(reason drafted, to confirm)* |
 | D39 | **Basic health checks from Spring Boot Actuator's defaults**; no custom health endpoints. | Enough for the brief without extra code. *(reason drafted, to confirm)* |
 
+### Outbox retries (added 2026-11-29 after review F2)
+
+| # | Decision | Reason |
+|---|---|---|
+| D40 | A **retryable** Kafka failure never ends a row: it stays `pending`, `retry_count` + 1, and `next_attempt_at = now + backoff` (1 s, 2 s, 4 s … max 60 s, configurable). The poller claims `pending` rows with `next_attempt_at <= now` only. `failed` + DLQ is only for **non-retryable** errors (serialisation, record too large). A configurable `give-up-after` (24 h) marks a row that is still unsent `failed` with an ERROR log. New Liquibase changeset `005-outbox-next-attempt.sql` adds the column (existing rows get `created_at`) and replaces the status index with `(status, next_attempt_at)`. | With the old 3 × 1 s retries a Kafka outage of a few seconds turned rows `failed` for good (the DLQ is on the same broker, and nothing re-drove them), so readings never reached Central. Now nothing is lost while Kafka is down and the no-loss guarantee from D18 holds. An end-of-day re-drive was rejected because alarms would arrive hours late. Trade-off: a sensor's readings can be published out of order around a retry (ordering is best effort, D12). |
+
 ## 4. Components
 
 - **UDP listeners (D4–D7):** two Reactor Netty `UdpServer`s, one per port, both feeding the same handler with the type implied by the port.
 - **Handler (D6, D8–D13):** parses the payload, validates format and allow-list, drops and logs invalid packets, stamps the received time, then hands the reading to the service on the virtual-thread scheduler (D22, D25).
 - **Reading service (D18):** one `@Transactional` method that generates the UUID v7 (D17), inserts the reading into the generic `readings` table (D27) and inserts an outbox row referencing the reading with status `pending` (D28).
-- **Outbox poller (D19–D21, section 8):** scheduled; resets stuck rows, claims a batch, sends it to Kafka in parallel, retries, then marks each row sent or failed (+ DLQ).
+- **Outbox poller (D19–D21, section 8):** scheduled; resets stuck rows, claims a batch, sends it to Kafka in parallel (one attempt per row), then marks each row sent, schedules a retry with backoff (row stays pending), or marks it failed (+ DLQ for non-retryable errors) (D40).
 
 ## 5. Data flow (receiver part)
 
@@ -157,9 +163,9 @@ Already decided for the Kafka step (2026-11-28):
 - **One topic per sensor type** (not per sensor). Reason: clear separation and grouping by type; each type can have its own partitions and retention, and a consumer can subscribe to one type. Sensors within a type are spread over partitions by the key (`sensor_id`).
 - **Topic name per type:** `readings_sensor_<type>_topic`, e.g. `readings_sensor_temperature_topic`.
 - **Topics are created by the warehouse with Spring Kafka `KafkaAdmin`** (`NewTopic`).
-- **Retry:** up to **3 retries** with a **fixed backoff of 1 s** (configurable, tracked in `retry_count`). Reason: exponential backoff takes longer, so a reading that crosses a threshold would reach Central late.
-- **After the last retry:** the outbox row is set to **`failed`** and the message goes to a **separate DLQ topic**, named after the main topic with `_dlq` at the end (e.g. `readings_sensor_temperature_topic_dlq`).
-- **Stuck rows:** rows left in `in_progress` (for example after a crash) are **reset to `pending`** after a timeout of **10 s** (configurable), using `last_updated_at`. The timeout must be longer than the whole retry window (3 retries × 1 s plus send time), or a row that is still retrying gets reset and sent twice.
+- **Retry:** *(revised 2026-11-29, D40; was: up to 3 retries with a fixed 1 s backoff, then `failed` + DLQ.)* A send that fails with a **retryable** error (broker down, timeout, network) keeps the row **`pending`**: `retry_count` + 1 and `next_attempt_at = now + backoff`, with an **exponential backoff of 1 s, 2 s, 4 s … capped at 60 s** (`retry-initial-backoff`, `retry-max-backoff`, configurable). The same poller only claims rows whose `next_attempt_at` has passed, so there is no second scheduler. Readings flow again as soon as Kafka is back.
+- **Failed + DLQ:** only for **non-retryable** errors, where the message can never be sent (cannot be serialised, record too large). The row is set to **`failed`** and the message goes to a **separate DLQ topic**, named after the main topic with `_dlq` at the end (e.g. `readings_sensor_temperature_topic_dlq`). A DLQ is for bad messages, not for an unavailable broker. **Give-up cap:** a row still unsent `give-up-after` (default **24 h**, configurable, remove the setting to retry forever) after it was created is marked `failed` with an ERROR log so a human looks at it (no DLQ copy).
+- **Stuck rows:** rows left in `in_progress` (for example after a crash) are **reset to `pending`** after a timeout of **10 s** (configurable), using `last_updated_at`. The timeout must be longer than one send attempt (about 1 s); before D40 it had to cover the whole retry window (3 retries × 1 s plus send time), or a row that is still retrying gets reset and sent twice.
 - **Outbox rows are kept** after they are sent (no cleanup).
 - **Batch size is configurable**, default **200 rows** per poll for our setup (well above the ~4 rows arriving per 1 s poll, with headroom to catch up after a Kafka outage).
 - Central's subscription is designed with Central (2026-11-29), not here.

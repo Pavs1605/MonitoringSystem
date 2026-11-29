@@ -1,10 +1,10 @@
 package com.monitoring.warehouse.scheduler;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.TimeUnit;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -13,6 +13,8 @@ import com.monitoring.warehouse.dto.OutboxMessage;
 import com.monitoring.warehouse.service.OutboxStore;
 import com.monitoring.warehouse.service.TopicNames;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.kafka.common.errors.RecordTooLargeException;
+import org.apache.kafka.common.errors.SerializationException;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -23,10 +25,17 @@ import org.springframework.stereotype.Component;
  * <p>Each poll:
  * <ol>
  *   <li>resets rows stuck in in_progress longer than the stuck timeout (10 s) back to pending;</li>
- *   <li>claims up to batch-size (200) pending rows by setting them in_progress;</li>
- *   <li>sends them to Kafka in parallel and waits until every row has its own result;</li>
- *   <li>per row: success -> sent; failure -> up to 3 retries with a fixed 1 s backoff
- *       (retry_count incremented each time); still failing -> failed + copy to the DLQ topic.</li>
+ *   <li>claims up to batch-size (200) pending rows that are due (next_attempt_at reached) by setting them in_progress;</li>
+ *   <li>sends them to Kafka in parallel (one attempt each) and waits until every row has its own result;</li>
+ *   <li>per row (review F2):
+ *     <ul>
+ *       <li>success: sent;</li>
+ *       <li>non-retryable error (the message can never be sent: not serialisable, too large): failed + copy to the DLQ;</li>
+ *       <li>any other error (broker down, timeout, network): back to pending, retry_count + 1, due again after an
+ *           exponential backoff (1 s, 2 s, 4 s ... capped at 60 s), so nothing is lost while Kafka is down;</li>
+ *       <li>a row older than give-up-after (24 h) that fails again: failed with an ERROR log, for a human to look at.</li>
+ *     </ul>
+ *   </li>
  * </ol>
  * Kafka callbacks run on the producer's I/O thread, so every follow-up step that touches the
  * database runs on the virtual-thread executor instead.
@@ -67,42 +76,74 @@ public class OutboxPoller {
         }
         // Parallel: start every send first, then wait for all of them.
         CompletableFuture.allOf(batch.stream().map(this::publish).toArray(CompletableFuture[]::new)).join();
-        log.info("Published batch of {} outbox rows", batch.size());
+        log.info("Processed batch of {} outbox rows", batch.size());
     }
 
     private CompletableFuture<Void> publish(OutboxMessage message) {
-        String json = toJson(message);
-        return sendWithRetry(message, json, 0)
+        String json;
+        try {
+            json = toJson(message);
+        } catch (JsonProcessingException e) {
+            log.error("Reading {} cannot be serialised; marking failed (not retryable)", message.readingId(), e);
+            return CompletableFuture.runAsync(() -> store.markFailed(message.outboxId()), virtualThreadExecutor);
+        }
+        return send(topicNames.topic(message.sensorType()), key(message), json)
                 .handleAsync((ok, error) -> {
                     if (error == null) {
                         store.markSent(message.outboxId());
                     } else {
-                        log.error("Giving up on reading {} after {} retries; marking failed and sending to DLQ",
-                                message.readingId(), settings.maxRetries(), error);
-                        store.markFailed(message.outboxId());
-                        sendToDlq(message, json);
+                        onFailure(message, json, error);
                     }
                     return null;
                 }, virtualThreadExecutor);
     }
 
-    private CompletableFuture<Void> sendWithRetry(OutboxMessage message, String json, int retriesDone) {
-        return send(topicNames.topic(message.sensorType()), key(message), json)
-                .exceptionallyComposeAsync(error -> {
-                    if (retriesDone >= settings.maxRetries()) {
-                        return CompletableFuture.failedFuture(error);
-                    }
-                    store.incrementRetry(message.outboxId());
-                    log.warn("Send of reading {} failed (retry {}/{}): {}",
-                            message.readingId(), retriesDone + 1, settings.maxRetries(), error.getMessage());
-                    return sendWithRetry(message, json, retriesDone + 1);
-                }, afterBackoff());
+    private void onFailure(OutboxMessage message, String json, Throwable error) {
+        if (!isRetryable(error)) {
+            log.error("Reading {} can never be sent ({}); marking failed and sending to DLQ",
+                    message.readingId(), rootCause(error).toString(), error);
+            store.markFailed(message.outboxId());
+            sendToDlq(message, json);
+            return;
+        }
+        if (settings.giveUpAfter() != null
+                && message.createdAt().isBefore(Instant.now().minus(settings.giveUpAfter()))) {
+            log.error("Giving up on reading {} after {} retries: still unsent {} after it was received; marking failed",
+                    message.readingId(), message.retryCount(), settings.giveUpAfter(), error);
+            store.markFailed(message.outboxId());
+            return;
+        }
+        Duration backoff = backoff(message.retryCount(), settings.retryInitialBackoff(), settings.retryMaxBackoff());
+        log.warn("Send of reading {} failed (retry {} in {}): {}",
+                message.readingId(), message.retryCount() + 1, backoff, rootCause(error).getMessage());
+        store.scheduleRetry(message.outboxId(), backoff);
     }
 
-    /** Fixed backoff: the retry is scheduled retry-backoff (1 s) later, on a virtual thread. */
-    private Executor afterBackoff() {
-        return CompletableFuture.delayedExecutor(
-                settings.retryBackoff().toMillis(), TimeUnit.MILLISECONDS, virtualThreadExecutor);
+    /** Review F2: initial * 2^retriesDone, capped at max (1 s, 2 s, 4 s ... 60 s). */
+    static Duration backoff(int retriesDone, Duration initial, Duration max) {
+        if (retriesDone >= 30) {
+            return max; // 2^30 already exceeds any sensible cap; avoids overflow
+        }
+        Duration next = initial.multipliedBy(1L << retriesDone);
+        return next.compareTo(max) > 0 ? max : next;
+    }
+
+    /** Review F2: only errors that fail the same way every time skip the retry. Everything else is retried. */
+    static boolean isRetryable(Throwable error) {
+        for (Throwable t = error; t != null; t = t.getCause()) {
+            if (t instanceof SerializationException || t instanceof RecordTooLargeException) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static Throwable rootCause(Throwable error) {
+        Throwable t = error;
+        while (t.getCause() != null && t.getCause() != t) {
+            t = t.getCause();
+        }
+        return t;
     }
 
     private void sendToDlq(OutboxMessage message, String json) {
@@ -127,11 +168,7 @@ public class OutboxPoller {
                 .thenApply(result -> null);
     }
 
-    private String toJson(OutboxMessage message) {
-        try {
-            return objectMapper.writeValueAsString(message.toReadingMessage(warehouseId));
-        } catch (JsonProcessingException e) {
-            throw new IllegalStateException("Could not serialise reading " + message.readingId(), e);
-        }
+    private String toJson(OutboxMessage message) throws JsonProcessingException {
+        return objectMapper.writeValueAsString(message.toReadingMessage(warehouseId));
     }
 }

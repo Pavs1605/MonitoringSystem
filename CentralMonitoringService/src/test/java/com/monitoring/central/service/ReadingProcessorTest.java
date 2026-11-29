@@ -7,10 +7,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 import java.math.BigDecimal;
-import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
 
@@ -39,13 +37,13 @@ class ReadingProcessorTest {
     void setUp() {
         CentralProperties properties = new CentralProperties(
                 new CentralProperties.Kafka(List.of("t"), new CentralProperties.Retry(3, Duration.ofSeconds(3))),
-                new CentralProperties.Alarm(Duration.ofMinutes(5)),
                 new CentralProperties.Websocket("/ws/readings"),
-                List.of(new CentralProperties.Threshold("w1", "t1", new BigDecimal("35"), Unit.CELSIUS),
-                        new CentralProperties.Threshold("w1", "h1", new BigDecimal("50"), Unit.PERCENT)));
+                new CentralProperties.Thresholds(
+                        List.of(new CentralProperties.DefaultThreshold("TEMPERATURE", new BigDecimal("35"), Unit.CELSIUS),
+                                new CentralProperties.DefaultThreshold("HUMIDITY", new BigDecimal("50"), Unit.PERCENT)),
+                        List.of(new CentralProperties.Threshold("w1", "t9", new BigDecimal("20"), Unit.CELSIUS))));
         feed = mock(LiveFeed.class);
-        processor = new ReadingProcessor(new ThresholdRegistry(properties), feed, properties,
-                Clock.fixed(NOW, ZoneOffset.UTC));
+        processor = new ReadingProcessor(new ThresholdRegistry(properties), feed);
     }
 
     @Test
@@ -101,25 +99,38 @@ class ReadingProcessorTest {
     }
 
     @Test
-    void unconfiguredSensorIsWarnedButStillPushedAsReading(CapturedOutput output) { // D38
-        processor.process(temperature("w2", "t1", "99", "CELSIUS", NOW));
-
-        assertThat(published().messageType()).isEqualTo(MessageType.READING);
-        assertThat(output).contains("No threshold configured for w2:t1");
-    }
-
-    @Test
-    void oldReadingNeverRaisesAlarm() { // D30
-        processor.process(temperature("w1", "t1", "40", "CELSIUS", NOW.minus(Duration.ofMinutes(6))));
-
-        assertThat(published().messageType()).isEqualTo(MessageType.READING);
-    }
-
-    @Test
-    void futureReceivedAtCountsAsFresh() { // D30: clock skew
-        processor.process(temperature("w1", "t1", "40", "CELSIUS", NOW.plusSeconds(30)));
+    void sensorWithoutOverrideIsCheckedAgainstItsTypeDefault(CapturedOutput output) { // D25/D38
+        processor.process(temperature("w2", "t7", "36", "CELSIUS", NOW)); // new warehouse and sensor, no config
 
         assertThat(published().messageType()).isEqualTo(MessageType.ALARM);
+        assertThat(output).contains("******* w2 t7 sensor value 36 CELSIUS has crossed threshold 35 CELSIUS");
+    }
+
+    @Test
+    void overrideWinsOverTheTypeDefault() { // D25: w1:t9 has an override of 20 CELSIUS
+        processor.process(temperature("w1", "t9", "25", "CELSIUS", NOW));
+
+        FeedMessage sent = published();
+        assertThat(sent.messageType()).isEqualTo(MessageType.ALARM);
+        assertThat(sent.threshold()).isEqualByComparingTo("20");
+    }
+
+    @Test
+    void sensorTypeWithoutDefaultIsWarnedButStillPushedAsReading(CapturedOutput output) { // D38
+        processor.process(new ReadingMessage(UUID.randomUUID(), "w1", "p1", "PRESSURE", "99", "CELSIUS", NOW));
+
+        assertThat(published().messageType()).isEqualTo(MessageType.READING);
+        assertThat(output).contains("No threshold configured for w1:p1 (sensor type PRESSURE has no default)");
+    }
+
+    @Test
+    void oldReadingAboveThresholdStillRaisesAlarm() { // D30: no age filter, e.g. a backlog or a replay
+        Instant dayOld = NOW.minus(Duration.ofDays(1));
+        processor.process(temperature("w1", "t1", "40", "CELSIUS", dayOld));
+
+        FeedMessage sent = published();
+        assertThat(sent.messageType()).isEqualTo(MessageType.ALARM);
+        assertThat(sent.receivedAt()).isEqualTo(dayOld);
     }
 
     @Test

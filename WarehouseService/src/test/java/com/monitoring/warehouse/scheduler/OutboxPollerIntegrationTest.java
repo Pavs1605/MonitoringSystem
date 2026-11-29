@@ -9,6 +9,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -18,12 +19,16 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.monitoring.warehouse.IntegrationTestBase;
 import com.monitoring.warehouse.dto.ValidPacket;
 import com.monitoring.warehouse.service.ReadingService;
+import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.errors.RecordTooLargeException;
+import org.apache.kafka.common.errors.SerializationException;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.kafka.support.SendResult;
 
-/** Kafka step: parallel send, sent status, 3 retries then failed + DLQ, stuck-row reset. */
+/** Kafka step: parallel send, sent status, retry with backoff until Kafka is back (review F2), failed + DLQ only
+ * for non-retryable errors, give-up cap, stuck-row reset. */
 class OutboxPollerIntegrationTest extends IntegrationTestBase {
 
     private static final String TOPIC = "readings_sensor_temperature_topic";
@@ -94,35 +99,92 @@ class OutboxPollerIntegrationTest extends IntegrationTestBase {
     }
 
     @Test
-    void retriesThreeTimesThenMarksFailedAndSendsToDlq() {
+    void brokerFailureKeepsRowPendingWithBackoffAndSendsItOnceKafkaIsBack() { // review F2
+        when(kafkaTemplate.send(eq(TOPIC), anyString(), anyString()))
+                .thenAnswer(inv -> CompletableFuture.failedFuture(new RuntimeException("broker down")))
+                .thenReturn(CompletableFuture.completedFuture(new SendResult<>(null, null)));
+        UUID readingId = readingService.save(new ValidPacket("t1", "40", Instant.now()));
+        Instant before = Instant.now();
+
+        poller.poll();
+
+        assertThat(statusOf(readingId)).isEqualTo("pending");
+        assertThat(retryCountOf(readingId)).isEqualTo(1);
+        assertThat(nextAttemptAtOf(readingId)).isAfter(before.plusMillis(900)); // 1 s backoff
+        verify(kafkaTemplate, never()).send(eq(DLQ), anyString(), anyString());
+
+        poller.poll(); // not due yet: not sent again
+        verify(kafkaTemplate, times(1)).send(eq(TOPIC), eq("w1:t1"), anyString());
+
+        makeDue(readingId);
+        poller.poll(); // Kafka is back
+        verify(kafkaTemplate, times(2)).send(eq(TOPIC), eq("w1:t1"), anyString());
+        assertThat(statusOf(readingId)).isEqualTo("sent");
+    }
+
+    @Test
+    void longOutageNeverMarksTheRowFailed() { // review F2: retried until Kafka is back
         when(kafkaTemplate.send(eq(TOPIC), anyString(), anyString()))
                 .thenAnswer(inv -> CompletableFuture.failedFuture(new RuntimeException("broker down")));
+        UUID readingId = readingService.save(new ValidPacket("t1", "40", Instant.now()));
+
+        for (int i = 0; i < 10; i++) {
+            makeDue(readingId);
+            poller.poll();
+        }
+
+        assertThat(statusOf(readingId)).isEqualTo("pending");
+        assertThat(retryCountOf(readingId)).isEqualTo(10);
+        verify(kafkaTemplate, never()).send(eq(DLQ), anyString(), anyString());
+    }
+
+    @Test
+    void nonRetryableErrorMarksFailedAndSendsToDlq() { // review F2
+        when(kafkaTemplate.send(eq(TOPIC), anyString(), anyString()))
+                .thenAnswer(inv -> CompletableFuture.failedFuture(
+                        new KafkaException("send failed", new RecordTooLargeException("too large"))));
         when(kafkaTemplate.send(eq(DLQ), anyString(), anyString()))
                 .thenReturn(CompletableFuture.completedFuture(new SendResult<>(null, null)));
         UUID readingId = readingService.save(new ValidPacket("t1", "40", Instant.now()));
 
         poller.poll();
 
-        verify(kafkaTemplate, times(4)).send(eq(TOPIC), eq("w1:t1"), anyString()); // 1 attempt + 3 retries
+        verify(kafkaTemplate, times(1)).send(eq(TOPIC), eq("w1:t1"), anyString());
         verify(kafkaTemplate).send(eq(DLQ), eq("w1:t1"), anyString());
         assertThat(statusOf(readingId)).isEqualTo("failed");
-        assertThat(jdbc.queryForObject("select retry_count from outbox where reading_id = ?", Integer.class, readingId))
-                .isEqualTo(3);
+        assertThat(retryCountOf(readingId)).isZero();
     }
 
     @Test
-    void succeedsOnARetryWithoutUsingTheDlq() {
+    void rowOlderThanGiveUpAfterIsMarkedFailedWithoutDlq() { // review F2: 24 h cap
         when(kafkaTemplate.send(eq(TOPIC), anyString(), anyString()))
-                .thenAnswer(inv -> CompletableFuture.failedFuture(new RuntimeException("blip")))
-                .thenReturn(CompletableFuture.completedFuture(new SendResult<>(null, null)));
-        UUID readingId = readingService.save(new ValidPacket("t1", "33", Instant.now()));
+                .thenAnswer(inv -> CompletableFuture.failedFuture(new RuntimeException("broker down")));
+        UUID readingId = readingService.save(new ValidPacket("t1", "40", Instant.now()));
+        jdbc.update("update outbox set created_at = ? where reading_id = ?",
+                Timestamp.from(Instant.now().minus(Duration.ofHours(25))), readingId);
 
         poller.poll();
 
+        assertThat(statusOf(readingId)).isEqualTo("failed");
         verify(kafkaTemplate, never()).send(eq(DLQ), anyString(), anyString());
-        assertThat(statusOf(readingId)).isEqualTo("sent");
-        assertThat(jdbc.queryForObject("select retry_count from outbox where reading_id = ?", Integer.class, readingId))
-                .isEqualTo(1);
+    }
+
+    @Test
+    void backoffDoublesAndIsCapped() { // review F2
+        Duration initial = Duration.ofSeconds(1);
+        Duration max = Duration.ofSeconds(60);
+        assertThat(OutboxPoller.backoff(0, initial, max)).isEqualTo(Duration.ofSeconds(1));
+        assertThat(OutboxPoller.backoff(1, initial, max)).isEqualTo(Duration.ofSeconds(2));
+        assertThat(OutboxPoller.backoff(2, initial, max)).isEqualTo(Duration.ofSeconds(4));
+        assertThat(OutboxPoller.backoff(6, initial, max)).isEqualTo(Duration.ofSeconds(60)); // 64 s capped
+        assertThat(OutboxPoller.backoff(1_000, initial, max)).isEqualTo(Duration.ofSeconds(60));
+    }
+
+    @Test
+    void onlySerialisationAndTooLargeErrorsAreNotRetryable() {
+        assertThat(OutboxPoller.isRetryable(new RuntimeException("timeout"))).isTrue();
+        assertThat(OutboxPoller.isRetryable(new KafkaException("x", new SerializationException("bad")))).isFalse();
+        assertThat(OutboxPoller.isRetryable(new RecordTooLargeException("big"))).isFalse();
     }
 
     @Test
@@ -149,6 +211,20 @@ class OutboxPollerIntegrationTest extends IntegrationTestBase {
 
         verify(kafkaTemplate, never()).send(anyString(), anyString(), anyString());
         assertThat(statusOf(readingId)).isEqualTo("in_progress");
+    }
+
+    private int retryCountOf(UUID readingId) {
+        return jdbc.queryForObject("select retry_count from outbox where reading_id = ?", Integer.class, readingId);
+    }
+
+    private Instant nextAttemptAtOf(UUID readingId) {
+        return jdbc.queryForObject("select next_attempt_at from outbox where reading_id = ?", Timestamp.class, readingId)
+                .toInstant();
+    }
+
+    private void makeDue(UUID readingId) {
+        jdbc.update("update outbox set next_attempt_at = ? where reading_id = ?",
+                Timestamp.from(Instant.now().minusSeconds(1)), readingId);
     }
 
     private String statusOf(UUID readingId) {

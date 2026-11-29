@@ -47,6 +47,8 @@ class PacketParserTest {
             "sensor_id=t1; value=30.",       // incomplete decimal
             "sensor_id=t1; value=3,5",       // comma decimal
             "sensor_id=t1; value=30; x=1",   // extra field
+            "sensor_id=t1; value=null",   // extra field
+            "sensor_id=t1;",
             "garbage"
     })
     void rejectsAnythingElse(String payload) {

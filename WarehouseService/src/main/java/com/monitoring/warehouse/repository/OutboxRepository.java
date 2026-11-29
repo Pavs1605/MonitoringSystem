@@ -15,8 +15,9 @@ import org.springframework.data.jpa.repository.Query;
 
 public interface OutboxRepository extends JpaRepository<OutboxEntry, UUID> {
 
-    @Query("select o.id from OutboxEntry o where o.status = :status order by o.createdAt")
-    List<UUID> findIdsByStatus(OutboxStatus status, Pageable page);
+    /** Review F2: only rows that are due (next_attempt_at reached), oldest first. */
+    @Query("select o.id from OutboxEntry o where o.status = :status and o.nextAttemptAt <= :now order by o.createdAt")
+    List<UUID> findDueIds(OutboxStatus status, Instant now, Pageable page);
 
     @Modifying
     @Query("update OutboxEntry o set o.status = :status, o.lastUpdatedAt = :now where o.id in :ids")
@@ -27,13 +28,15 @@ public interface OutboxRepository extends JpaRepository<OutboxEntry, UUID> {
             + "where o.status = :from and o.lastUpdatedAt < :olderThan")
     int resetStuck(OutboxStatus from, OutboxStatus to, Instant olderThan, Instant now);
 
+    /** Review F2: a retryable failure puts the row back to pending, due again at nextAttemptAt. */
     @Modifying
-    @Query("update OutboxEntry o set o.retryCount = o.retryCount + 1, o.lastUpdatedAt = :now where o.id = :id")
-    int incrementRetry(UUID id, Instant now);
+    @Query("update OutboxEntry o set o.status = :status, o.retryCount = o.retryCount + 1, "
+            + "o.nextAttemptAt = :nextAttemptAt, o.lastUpdatedAt = :now where o.id = :id")
+    int scheduleRetry(UUID id, OutboxStatus status, Instant nextAttemptAt, Instant now);
 
     /** D28: the message is built by joining outbox -> readings -> sensor through the reference ids. */
     @Query("select new com.monitoring.warehouse.dto.OutboxMessage("
-            + "o.id, r.id, r.sensorId, s.sensorType, r.value, s.unit, r.receivedAt) "
+            + "o.id, r.id, r.sensorId, s.sensorType, r.value, s.unit, r.receivedAt, o.retryCount, o.createdAt) "
             + "from OutboxEntry o "
             + "join Reading r on r.id = o.readingId "
             + "join Sensor s on s.sensorId = r.sensorId "

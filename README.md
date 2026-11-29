@@ -4,8 +4,8 @@ Two separate Maven projects (architecture.md D21). Java 21, Reactor Netty, SLF4J
 
 | Project | Main class (sender) | Dummy receiver main class | Sends to | Dummy port |
 |---|---|---|---|---|
-| `TemperatureSensor` | `com.monitoring.sensors.temperature.TemperatureSensorApp` | `com.monitoring.sensors.temperature.DummyReceiverApp` | localhost:3344 | 13344 |
-| `HumiditySensor` | `com.monitoring.sensors.humidity.HumiditySensorApp` | `com.monitoring.sensors.humidity.DummyReceiverApp` | localhost:3355 | 13355 |
+| `TemperatureSensor` | `com.monitoring.sensors.temperature.TemperatureSensorApp` | `com.monitoring.sensors.temperature.DummyReceiverApp` | localhost:3344 | 3344 |
+| `HumiditySensor` | `com.monitoring.sensors.humidity.HumiditySensorApp` | `com.monitoring.sensors.humidity.DummyReceiverApp` | localhost:3355 | 3355 |
 
 All settings are in `src/main/resources/sensor.properties` of each project (one full block per sensor).
 
@@ -15,13 +15,12 @@ File → Open → select `TemperatureSensor/pom.xml` → "Open as Project". Then
 ## Run tests
 Maven tool window → `Lifecycle` → `test`, or in a terminal inside the project folder: `mvn test`.
 
-## Tonight's live check (dummy receiver, D29)
-The sender targets the real ports (3344 / 3355) by default, and the dummy listens on its own port so it never clashes with tomorrow's Warehouse receivers. To watch packets arrive:
+## Live check with the dummy receiver (D29)
+The dummy receiver listens on the same ports as the WarehouseService (`dummy.receiver.port`: 3344 for temperature, 3355 for humidity), so the sensors need no config change. **Stop the WarehouseService first**: the dummy and the warehouse cannot both bind the same port.
 
-1. In `sensor.properties`, set `sensor.t1.port` and `sensor.t2.port` to `13344` (humidity: `sensor.h1.port` / `sensor.h2.port` to `13355`).
-2. Run `DummyReceiverApp` (green arrow next to `main`). It logs `Dummy receiver listening on localhost:13344`.
-3. Run `TemperatureSensorApp`. The sender logs `Sent [sensor_id=t1; value=30] ...`, the dummy logs `Received from ...: [sensor_id=t1; value=30]`.
-4. About 10% of sends fail on purpose (D32) and show as `ERROR ... Failed to send data from sensorId t1 at HH:mm:ss` – the stream continues.
-5. Stop both with the red stop button. Set the ports back to 3344 / 3355 for tomorrow.
+1. Run `DummyReceiverApp` (green arrow next to `main`). It logs `Dummy receiver listening on localhost:3344` (humidity: 3355).
+2. Run `TemperatureSensorApp`. The sender logs `Sent [sensor_id=t1; value=30] ...`, the dummy logs `Received from ...: [sensor_id=t1; value=30]`.
+3. About 10% of sends fail on purpose (D32) and show as `ERROR ... Failed to send data from sensorId t1 at HH:mm:ss` – the stream continues.
+4. Stop both with the red stop button before starting the WarehouseService.
 
 Terminal alternative (inside the project folder): `mvn compile exec:java` runs the sender; `mvn compile exec:java -Dexec.mainClass=com.monitoring.sensors.temperature.DummyReceiverApp` runs the dummy.

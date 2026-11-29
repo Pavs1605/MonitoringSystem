@@ -2,12 +2,8 @@ package com.monitoring.central.service;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.time.Clock;
-import java.time.Duration;
-import java.time.Instant;
 import java.util.Optional;
 
-import com.monitoring.central.config.CentralProperties;
 import com.monitoring.central.config.CentralProperties.Threshold;
 import com.monitoring.central.dto.FeedMessage;
 import com.monitoring.central.dto.ReadingMessage;
@@ -21,8 +17,9 @@ import org.springframework.stereotype.Service;
  * <ol>
  *   <li>D19: a reading with a missing/empty field is logged and skipped.</li>
  *   <li>D27: a reading with an unknown unit, or a non-numeric value, is logged and skipped.</li>
- *   <li>D38: no threshold for this warehouse + sensor: WARN, no check, still logged and pushed as READING.</li>
- *   <li>D30: a reading older than max-age is logged and pushed as READING, never as ALARM.</li>
+ *   <li>D25/D38: threshold = override for this warehouse + sensor, else the default for its sensor type. A sensor
+ *       type with no default (e.g. a new type): WARN, no check, still logged and pushed as READING.</li>
+ *   <li>D30: every over-threshold reading raises an ALARM, however old it is; the client judges age by receivedAt.</li>
  *   <li>D26/D27: value converted to the threshold's unit; ALARM when value > threshold.</li>
  *   <li>D3/D29: every READING is logged at INFO, every ALARM at WARN, and both are pushed to the feed.</li>
  * </ol>
@@ -33,14 +30,10 @@ public class ReadingProcessor {
 
     private final ThresholdRegistry thresholds;
     private final LiveFeed feed;
-    private final Duration maxAge;
-    private final Clock clock;
 
-    public ReadingProcessor(ThresholdRegistry thresholds, LiveFeed feed, CentralProperties properties, Clock clock) {
+    public ReadingProcessor(ThresholdRegistry thresholds, LiveFeed feed) {
         this.thresholds = thresholds;
         this.feed = feed;
-        this.maxAge = properties.alarm().maxAge();
-        this.clock = clock;
     }
 
     public void process(ReadingMessage reading) {
@@ -63,10 +56,10 @@ public class ReadingProcessor {
 
         logReading(reading);
 
-        Optional<Threshold> threshold = thresholds.find(reading.warehouseId(), reading.sensorId());
+        Optional<Threshold> threshold = thresholds.find(reading.warehouseId(), reading.sensorId(), reading.sensorType());
         if (threshold.isEmpty()) {
-            log.warn("No threshold configured for {}:{}; reading {} is not checked",
-                    reading.warehouseId(), reading.sensorId(), reading.readingId());
+            log.warn("No threshold configured for {}:{} (sensor type {} has no default); reading {} is not checked",
+                    reading.warehouseId(), reading.sensorId(), reading.sensorType(), reading.readingId());
             feed.publish(FeedMessage.reading(reading));
             return;
         }
@@ -74,11 +67,6 @@ public class ReadingProcessor {
         if (comparable.isEmpty()) {
             log.warn("Skipping reading {}: unit {} cannot be compared with threshold unit {}",
                     reading.readingId(), unit.get(), threshold.get().unit());
-            return;
-        }
-        if (isTooOld(reading.receivedAt())) {
-            log.info("Reading {} is older than {}; no alarm check", reading.readingId(), maxAge);
-            feed.publish(FeedMessage.reading(reading));
             return;
         }
         if (comparable.get().compareTo(threshold.get().value()) > 0) {
@@ -104,11 +92,6 @@ public class ReadingProcessor {
     private void logReading(ReadingMessage reading) {
         log.info("Reading {} {} {} = {} {} at {}", reading.warehouseId(), reading.sensorId(), reading.sensorType(),
                 reading.value(), reading.unit(), reading.receivedAt());
-    }
-
-    /** D30: a receivedAt in the future (clock skew) counts as fresh. */
-    private boolean isTooOld(Instant receivedAt) {
-        return receivedAt.isBefore(clock.instant().minus(maxAge));
     }
 
     private static boolean isComplete(ReadingMessage r) {

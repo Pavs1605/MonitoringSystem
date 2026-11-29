@@ -29,10 +29,13 @@ public class OutboxStore {
         return repository.resetStuck(OutboxStatus.IN_PROGRESS, OutboxStatus.PENDING, now.minus(stuckTimeout), now);
     }
 
-    /** Claims up to batchSize pending rows (oldest first) by setting them in_progress, and returns their messages. */
+    /**
+     * Claims up to batchSize pending rows that are due (next_attempt_at reached, oldest first) by setting them
+     * in_progress, and returns their messages.
+     */
     @Transactional
     public List<OutboxMessage> claimBatch(int batchSize) {
-        List<UUID> ids = repository.findIdsByStatus(OutboxStatus.PENDING, PageRequest.of(0, batchSize));
+        List<UUID> ids = repository.findDueIds(OutboxStatus.PENDING, Instant.now(), PageRequest.of(0, batchSize));
         if (ids.isEmpty()) {
             return List.of();
         }
@@ -50,8 +53,10 @@ public class OutboxStore {
         repository.updateStatus(List.of(outboxId), OutboxStatus.FAILED, Instant.now());
     }
 
+    /** Review F2: back to pending, retry_count + 1, claimable again after the backoff. */
     @Transactional
-    public void incrementRetry(UUID outboxId) {
-        repository.incrementRetry(outboxId, Instant.now());
+    public void scheduleRetry(UUID outboxId, Duration backoff) {
+        Instant now = Instant.now();
+        repository.scheduleRetry(outboxId, OutboxStatus.PENDING, now.plus(backoff), now);
     }
 }
