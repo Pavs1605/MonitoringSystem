@@ -9,6 +9,8 @@ The full decision logs are kept in each project's own document:
 | WarehouseService | [WarehouseService/architecture.md](WarehouseService/architecture.md) (D1–D40) |
 | CentralMonitoringService and MonitoringClient | [CentralMonitoringService/architecture.md](CentralMonitoringService/architecture.md) (D1–D39) |
 
+> **Core vs test tools.** The solution is the **WarehouseService** and the **CentralMonitoringService**. The sensor simulators (TemperatureSensor, HumiditySensor) only simulate devices and generate load for testing, and the MonitoringClient only stands in for a frontend. None of these three is part of the core; the core services work with any UDP sender (for example netcat) and any WebSocket client.
+
 D-numbers below refer to those documents. Each document numbers its decisions separately: **S-D** = sensors, **W-D** = warehouse, **C-D** = central.
 
 ---
@@ -116,7 +118,7 @@ The same diagram as plain text, for viewers that do not render Mermaid:
 
 ### 4.1 Sensor simulators – TemperatureSensor, HumiditySensor
 
-**Role:** stand in for real devices. Each app sends integer readings over UDP at a fixed interval for each sensor.
+**Role:** test tools only, not part of the core solution: they stand in for real devices to simulate readings and generate load. Each app sends integer readings over UDP at a fixed interval for each sensor.
 
 | Aspect | Decision |
 |---|---|

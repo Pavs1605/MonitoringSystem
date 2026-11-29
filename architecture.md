@@ -1,5 +1,7 @@
 # Monitoring System – Architecture
 
+> **Scope note (2026-11-29):** the sensor simulators described here exist only to simulate devices and generate load for testing. They are not an integral part of the solution; the core services are the WarehouseService and the CentralMonitoringService (see [SYSTEM-ARCHITECTURE.md](SYSTEM-ARCHITECTURE.md)).
+>
 > Status: **Sender design final (2026-11-27)** – no open sender questions. UDP receivers parked for tomorrow.
 > Plan: senders tonight (2026-11-27), UDP receivers tomorrow (2026-11-28).
 > Everything after the senders (receivers, Warehouse → Central link, thresholds, alarms, message broker) is out of scope for this version.
