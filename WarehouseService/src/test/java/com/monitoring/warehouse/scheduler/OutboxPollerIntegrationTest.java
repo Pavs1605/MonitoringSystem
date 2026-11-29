@@ -46,9 +46,10 @@ class OutboxPollerIntegrationTest extends IntegrationTestBase {
         poller.poll();
 
         ArgumentCaptor<String> json = ArgumentCaptor.forClass(String.class);
-        verify(kafkaTemplate).send(eq(TOPIC), eq("t1"), json.capture());
+        verify(kafkaTemplate).send(eq(TOPIC), eq("w1:t1"), json.capture());
         JsonNode message = objectMapper.readTree(json.getValue());
         assertThat(message.get("readingId").asText()).isEqualTo(readingId.toString());
+        assertThat(message.get("warehouseId").asText()).isEqualTo("w1");
         assertThat(message.get("sensorId").asText()).isEqualTo("t1");
         assertThat(message.get("sensorType").asText()).isEqualTo("TEMPERATURE");
         assertThat(message.get("value").isTextual()).isTrue();
@@ -69,7 +70,7 @@ class OutboxPollerIntegrationTest extends IntegrationTestBase {
 
         poller.poll();
 
-        verify(kafkaTemplate, times(5)).send(eq(TOPIC), eq("t1"), anyString());
+        verify(kafkaTemplate, times(5)).send(eq(TOPIC), eq("w1:t1"), anyString());
         assertThat(jdbc.queryForObject("select count(*) from outbox where status = 'sent'", Integer.class))
                 .isEqualTo(5);
     }
@@ -84,8 +85,8 @@ class OutboxPollerIntegrationTest extends IntegrationTestBase {
 
         poller.poll();
 
-        verify(kafkaTemplate, times(4)).send(eq(TOPIC), eq("t1"), anyString()); // 1 attempt + 3 retries
-        verify(kafkaTemplate).send(eq(DLQ), eq("t1"), anyString());
+        verify(kafkaTemplate, times(4)).send(eq(TOPIC), eq("w1:t1"), anyString()); // 1 attempt + 3 retries
+        verify(kafkaTemplate).send(eq(DLQ), eq("w1:t1"), anyString());
         assertThat(statusOf(readingId)).isEqualTo("failed");
         assertThat(jdbc.queryForObject("select retry_count from outbox where reading_id = ?", Integer.class, readingId))
                 .isEqualTo(3);

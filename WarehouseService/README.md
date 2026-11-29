@@ -44,5 +44,8 @@ KafkaTemplate). Coverage report: `target/site/jacoco/index.html`.
 
 ## Settings
 
+`warehouse.id` (default `w1`) is sent in every Kafka message and used in the message key `<warehouseId>:<sensorId>`.
+
+
 All settings are in `src/main/resources/application.properties` (ports, host, pool size, poll interval, batch size,
 retries, backoff, stuck-row timeout, topic naming, partitions).

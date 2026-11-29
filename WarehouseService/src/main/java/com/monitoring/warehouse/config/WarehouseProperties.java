@@ -8,9 +8,10 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 /**
  * All warehouse settings, bound from application.properties (prefix "warehouse").
  * Settings are configurable by default (D5, D19, D23, Kafka-step decisions).
+ * {@code id} (warehouse.id) identifies this warehouse in every Kafka message (Central D36).
  */
 @ConfigurationProperties(prefix = "warehouse")
-public record WarehouseProperties(Udp udp, Outbox outbox, Kafka kafka) {
+public record WarehouseProperties(String id, Udp udp, Outbox outbox, Kafka kafka) {
 
     /** D4/D5/D7: listener host, and one port per sensor type. */
     public record Udp(String host, List<Listener> listeners, int logPayloadMaxLength) {

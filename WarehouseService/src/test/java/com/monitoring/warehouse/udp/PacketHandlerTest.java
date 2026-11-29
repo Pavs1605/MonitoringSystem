@@ -32,7 +32,7 @@ class PacketHandlerTest {
                 .thenThrow(new IllegalStateException("database down"))
                 .thenReturn(UUID.randomUUID());
         WarehouseProperties properties = new WarehouseProperties(
-                new WarehouseProperties.Udp("127.0.0.1", List.of(), 100), null, null);
+                "w1", new WarehouseProperties.Udp("127.0.0.1", List.of(), 100), null, null);
         PacketHandler handler = new PacketHandler(new PacketValidator(new PacketParser(), cache),
                 readingService, Schedulers.boundedElastic(), properties);
 

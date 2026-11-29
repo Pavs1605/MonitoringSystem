@@ -1,0 +1,5 @@
+<configuration>
+    <include resource="org/springframework/boot/logging/logback/base.xml"/>
+    <!-- Keep Kafka client internals quiet so readings and alarms are easy to see -->
+    <logger name="org.apache.kafka" level="WARN"/>
+</configuration>

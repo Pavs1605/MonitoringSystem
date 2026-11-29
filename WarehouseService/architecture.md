@@ -80,7 +80,7 @@ Other relevant points from the brief:
 | D19 | A **poller / scheduler** with a **configurable interval** publishes outbox rows to Kafka later (designed in the Kafka step). | Keeps the receive path fast and independent of Kafka being up. |
 | D28 | **One generic `outbox` table** for all sensor types. Columns: `id` (UUID), `reading_id` (**FK to `readings.id`**), `retry_count`, `status` (D20), `created_at`, `last_updated_at`. **No payload copy:** the poller reads the reading and the sensor config through the reference id (joins `readings` and `sensor`). | No data is replicated in two places. The poller reads one table, and adding a sensor type needs no schema change. |
 | D20 | Outbox **status column**: `pending` / `in_progress` / `sent` / `failed`. | Tracks each row's publishing state for the poller; `failed` marks rows that ran out of retries (Kafka step). |
-| D21 | **Kafka message key = `sensor_id`**; the reading UUID travels in the message body/header. | Same sensor → same partition; the UUID lets Central detect duplicates (D17). |
+| D21 | **Kafka message key = `sensor_id`**; the reading UUID travels in the message body/header. *(Superseded 2026-11-29 by Central D39: key = `<warehouseId>:<sensorId>`, e.g. `w1:t1`; the message also carries `warehouseId` from `warehouse.id` (Central D36).)* | Same sensor → same partition; the UUID lets Central detect duplicates (D17). |
 
 ### Threading
 
@@ -163,11 +163,12 @@ Already decided for the Kafka step (2026-11-28):
 - **Outbox rows are kept** after they are sent (no cleanup).
 - **Batch size is configurable**, default **200 rows** per poll for our setup (well above the ~4 rows arriving per 1 s poll, with headroom to catch up after a Kafka outage).
 - Central's subscription is designed with Central (2026-11-29), not here.
-- Message **key = `sensor_id`** (D21). Message **value is JSON**, with `value` sent as a **string** (as stored, D33). The reading id may go in the body or a header (either is fine); the example has it in the body:
+- Message **key = `<warehouseId>:<sensorId>`** (was `sensor_id`, D21; changed by Central D39), plus a `warehouseId` field (Central D36). Message **value is JSON**, with `value` sent as a **string** (as stored, D33). The reading id may go in the body or a header (either is fine); the example has it in the body:
 
 ```json
 {
   "readingId": "01936b2e-7c4a-7d1e-9f3b-2a6c8e1d4f50",
+  "warehouseId": "w1",
   "sensorId": "t1",
   "sensorType": "TEMPERATURE",
   "value": "31",

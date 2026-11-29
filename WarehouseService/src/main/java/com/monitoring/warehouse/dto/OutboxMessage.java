@@ -10,7 +10,7 @@ import java.util.UUID;
 public record OutboxMessage(UUID outboxId, UUID readingId, String sensorId, String sensorType,
                             String value, String unit, Instant receivedAt) {
 
-    public ReadingMessage toReadingMessage() {
-        return new ReadingMessage(readingId, sensorId, sensorType, value, unit, receivedAt);
+    public ReadingMessage toReadingMessage(String warehouseId) {
+        return new ReadingMessage(readingId, warehouseId, sensorId, sensorType, value, unit, receivedAt);
     }
 }

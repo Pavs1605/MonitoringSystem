@@ -41,6 +41,7 @@ public class OutboxPoller {
     private final ObjectMapper objectMapper;
     private final ExecutorService virtualThreadExecutor;
     private final WarehouseProperties.Outbox settings;
+    private final String warehouseId;
 
     public OutboxPoller(OutboxStore store, KafkaTemplate<String, String> kafkaTemplate, TopicNames topicNames,
                         ObjectMapper objectMapper, ExecutorService virtualThreadExecutor,
@@ -51,6 +52,7 @@ public class OutboxPoller {
         this.objectMapper = objectMapper;
         this.virtualThreadExecutor = virtualThreadExecutor;
         this.settings = properties.outbox();
+        this.warehouseId = properties.id();
     }
 
     @Scheduled(fixedDelayString = "${warehouse.outbox.poll-interval}")
@@ -85,7 +87,7 @@ public class OutboxPoller {
     }
 
     private CompletableFuture<Void> sendWithRetry(OutboxMessage message, String json, int retriesDone) {
-        return send(topicNames.topic(message.sensorType()), message.sensorId(), json)
+        return send(topicNames.topic(message.sensorType()), key(message), json)
                 .exceptionallyComposeAsync(error -> {
                     if (retriesDone >= settings.maxRetries()) {
                         return CompletableFuture.failedFuture(error);
@@ -105,12 +107,17 @@ public class OutboxPoller {
 
     private void sendToDlq(OutboxMessage message, String json) {
         String dlq = topicNames.dlq(message.sensorType());
-        send(dlq, message.sensorId(), json).whenComplete((ok, error) -> {
+        send(dlq, key(message), json).whenComplete((ok, error) -> {
             if (error != null) {
                 // The row is already 'failed' in the database, so the reading is not lost.
                 log.error("Could not send reading {} to DLQ {}", message.readingId(), dlq, error);
             }
         });
+    }
+
+    /** Central D39: key = "<warehouseId>:<sensorId>" (e.g. w1:t1), so each physical sensor has its own key. */
+    private String key(OutboxMessage message) {
+        return warehouseId + ":" + message.sensorId();
     }
 
     /** Wraps KafkaTemplate.send so a synchronous exception also becomes a failed future. */
@@ -122,7 +129,7 @@ public class OutboxPoller {
 
     private String toJson(OutboxMessage message) {
         try {
-            return objectMapper.writeValueAsString(message.toReadingMessage());
+            return objectMapper.writeValueAsString(message.toReadingMessage(warehouseId));
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("Could not serialise reading " + message.readingId(), e);
         }
