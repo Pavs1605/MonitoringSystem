@@ -21,8 +21,14 @@ public class DummyReceiverApp {
 
     public static void main(String[] args) {
         int port = AppConfig.loadFromClasspath().dummyReceiverPort();
+        Connection server = start(port);
+        log.info("Dummy receiver listening on {}:{}", SensorSender.HOST, port);
+        server.onDispose().block();
+    }
 
-        Connection server = UdpServer.create()
+    /** Binds the receiver and logs every packet it receives (port 0 = any free port, used by the test). */
+    static Connection start(int port) {
+        return UdpServer.create()
                 .host(SensorSender.HOST)
                 .port(port)
                 .handle((inbound, outbound) -> inbound.receiveObject()
@@ -31,8 +37,5 @@ public class DummyReceiverApp {
                                 packet.sender(), packet.content().toString(StandardCharsets.UTF_8)))
                         .then())
                 .bindNow();
-
-        log.info("Dummy receiver listening on {}:{}", SensorSender.HOST, port);
-        server.onDispose().block();
     }
 }

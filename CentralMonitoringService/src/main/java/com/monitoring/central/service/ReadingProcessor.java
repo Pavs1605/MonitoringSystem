@@ -1,6 +1,7 @@
 package com.monitoring.central.service;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -81,15 +82,21 @@ public class ReadingProcessor {
             return;
         }
         if (comparable.get().compareTo(threshold.get().value()) > 0) {
-            raiseAlarm(reading, threshold.get());
+            raiseAlarm(reading, unit.get(), comparable.get(), threshold.get());
         } else {
             feed.publish(FeedMessage.reading(reading));
         }
     }
 
-    private void raiseAlarm(ReadingMessage reading, Threshold threshold) {
-        log.warn("******* {} {} sensor value {} {} has crossed threshold {} {} on {} *******",
-                reading.warehouseId(), reading.sensorId(), reading.value(), reading.unit(),
+    /**
+     * D29: when the reading's unit differs from the threshold's, the line also shows the converted value
+     * (rounded to one decimal), e.g. {@code value 100 FAHRENHEIT (37.8 CELSIUS)}.
+     */
+    private void raiseAlarm(ReadingMessage reading, Unit unit, BigDecimal converted, Threshold threshold) {
+        String conversion = unit == threshold.unit() ? ""
+                : " (" + converted.setScale(1, RoundingMode.HALF_UP).toPlainString() + " " + threshold.unit() + ")";
+        log.warn("******* {} {} sensor value {} {}{} has crossed threshold {} {} on {} *******",
+                reading.warehouseId(), reading.sensorId(), reading.value(), reading.unit(), conversion,
                 threshold.value().toPlainString(), threshold.unit(), reading.receivedAt());
         feed.publish(FeedMessage.alarm(reading, threshold.value(), threshold.unit().name()));
     }

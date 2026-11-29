@@ -13,9 +13,14 @@ public class MonitoringClientApp {
 
     public static void main(String[] args) {
         ClientConfig config = ClientConfig.loadFromClasspath();
+        run(config, new FeedClient(config.centralUrl()));
+    }
+
+    /** Runs the client until its retries are exhausted (D10). */
+    static void run(ClientConfig config, FeedClient client) {
         log.info("MonitoringClient connecting to {}", config.centralUrl());
         // Netty threads are daemon threads, so block the main thread to keep the app alive.
-        new FeedClient(config.centralUrl()).run().block();
+        client.run().block();
         log.info("MonitoringClient stopped");
     }
 }

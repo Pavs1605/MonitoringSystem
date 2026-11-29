@@ -18,6 +18,7 @@ Prerequisites: Kafka on `localhost:9092` (the same broker the Warehouse Service 
   `INFO ... Reading w1 t1 TEMPERATURE = 30 CELSIUS at 2026-11-29T09:00:00Z`
 - Central console, a reading above its threshold (D26, D29):
   `WARN ... ******* w1 t1 sensor value 36 CELSIUS has crossed threshold 35 CELSIUS on 2026-11-29T09:00:01Z *******`
+  (a reading in another unit also shows the converted value, e.g. `value 100 FAHRENHEIT (37.8 CELSIUS)`)
 - MonitoringClient console: the same messages as JSON with `messageType` READING or ALARM (D7).
 
 Send one reading by hand through the warehouse (PowerShell):

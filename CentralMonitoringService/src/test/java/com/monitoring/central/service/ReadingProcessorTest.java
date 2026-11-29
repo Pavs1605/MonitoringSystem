@@ -86,6 +86,14 @@ class ReadingProcessorTest {
     }
 
     @Test
+    void alarmLineShowsConvertedValueWhenUnitsDiffer(CapturedOutput output) { // D29
+        processor.process(temperature("w1", "t1", "100", "FAHRENHEIT", NOW));
+
+        assertThat(output).contains("******* w1 t1 sensor value 100 FAHRENHEIT (37.8 CELSIUS) "
+                + "has crossed threshold 35 CELSIUS on 2026-11-29T10:00:00Z *******");
+    }
+
+    @Test
     void fahrenheitBelowThresholdIsAReading() {
         processor.process(temperature("w1", "t1", "95", "FAHRENHEIT", NOW)); // exactly 35 C
 

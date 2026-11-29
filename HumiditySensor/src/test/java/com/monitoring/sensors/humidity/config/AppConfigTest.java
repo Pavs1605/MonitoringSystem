@@ -86,4 +86,12 @@ class AppConfigTest {
 
         assertThat(config.sensors()).isNotEmpty();
     }
+
+    @Test
+    void emptySensorListIsRejected() {
+        Properties p = validProperties();
+        p.setProperty("sensors", " , ");
+
+        assertThatThrownBy(() -> AppConfig.fromProperties(p)).hasMessageContaining("at least one sensor");
+    }
 }
