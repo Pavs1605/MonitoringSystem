@@ -203,7 +203,9 @@ The same diagram as plain text, for viewers that do not render Mermaid:
 
 ## 7. Start order for a local run
 
-1. PostgreSQL and Kafka: `docker compose up -d` from the repo root (`docker-compose.yml`: `postgres:16` on 5432, `apache/kafka:3.9.1` KRaft on 9092), or your own local installs
+Everything except the sensors also runs with one command, `docker compose up -d --build` from the repo root: `docker-compose.yml` builds the WarehouseService, Central and MonitoringClient images (multi-stage Dockerfile in each project) and starts them in this order with health checks, next to `postgres:16` and `apache/kafka:3.9.1` (KRaft). The sensors keep sending to `localhost:3344/3355`, which is mapped to the warehouse container. `docker compose up -d postgres kafka` starts only the infrastructure. See the root README.
+
+1. PostgreSQL and Kafka (Docker, as above, or local installs)
 2. WarehouseService (runs the Liquibase migrations and creates the topics)
 3. CentralMonitoringService
 4. MonitoringClient

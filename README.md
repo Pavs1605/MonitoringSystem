@@ -34,7 +34,35 @@ Terminal alternative (inside the project folder): `mvn compile exec:java` runs t
 ## Test the complete flow
 
 Sensors → (UDP) → WarehouseService → Postgres + outbox → Kafka → CentralMonitoringService → (WebSocket) → MonitoringClient.
-Commands below are for Windows `cmd`; run each service in its own window (or its own IntelliJ run tab).
+Commands below are for Windows `cmd`.
+
+### Quick start: everything in Docker (except the sensors)
+
+Needs only Docker Desktop (no local Java, Maven, Postgres or Kafka). From the repo root:
+```
+docker compose up -d --build
+docker compose ps
+```
+The first build downloads Maven dependencies and takes a few minutes. All five containers should show `Up`, four of them `(healthy)`:
+`monitoring-postgres`, `monitoring-kafka`, `monitoring-warehouse`, `monitoring-central`, `monitoring-client`.
+They start in the order of section 2 below (Postgres and Kafka, then the warehouse, which creates the topics, then Central, then the client).
+
+**Ports 5432, 9092, 8080, 9000 and UDP 3344/3355 must be free on your machine.** Stop a local PostgreSQL service first (Windows: Services → `postgresql-x64-<version>` → Stop, or `net stop postgresql-x64-<version>` in an admin `cmd`), and stop any WarehouseService, Central or Kafka started from IntelliJ.
+
+Watch Central and the client, then send readings (step 3) or start the sensors from IntelliJ; they reach the warehouse container on `localhost:3344` / `3355` unchanged:
+```
+docker compose logs -f central-monitoring-service monitoring-client
+```
+Other useful commands:
+```
+docker compose logs -f warehouse-service
+docker compose restart central-monitoring-service
+docker compose up -d --build warehouse-service     (after a code change)
+docker compose down                                (stop; add -v to also delete the Postgres data)
+```
+The apps run with their own `application.properties` / `client.properties`; `docker-compose.yml` only points them at the `postgres` and `kafka` containers (env variables `SPRING_DATASOURCE_URL`, `SPRING_KAFKA_BOOTSTRAP_SERVERS`, `CENTRAL_WS_URL`). Steps 3 to 8 below work the same way; use the `docker exec` commands in step 7 for psql and Kafka.
+
+To run the apps from IntelliJ instead, start only the infrastructure (`docker compose up -d postgres kafka`) and follow sections 1 and 2.
 
 ### 1. Prerequisites
 
@@ -45,12 +73,11 @@ Commands below are for Windows `cmd`; run each service in its own window (or its
 | Kafka | Broker on `localhost:9092`. Topics are created by the WarehouseService. |
 | Ports free | UDP 3344 and 3355 (do not run the dummy receivers), HTTP 8080 (warehouse), 9000 (Central) |
 
-**Option A: Docker (quickest).** From the repo root, start Postgres and Kafka with the same addresses as the default settings:
+**Option A: Postgres and Kafka in Docker.** From the repo root (stop a local PostgreSQL first, port 5432):
 ```
-docker compose up -d
-docker compose ps
+docker compose up -d postgres kafka
 ```
-`docker-compose.yml` runs `postgres:16` (5432, also creates the `warehouse_w2` database for step 9) and `apache/kafka:3.9.1` in KRaft mode (9092). Stop with `docker compose down` (add `-v` to delete the Postgres data). The Java apps still run from IntelliJ or Maven.
+This runs `postgres:16` (5432, also creates the `warehouse_w2` database for step 9) and `apache/kafka:3.9.1` in KRaft mode (9092 for apps on your machine), with the same addresses as the default settings.
 
 **Option B: local installs.** Start Kafka from the Kafka folder if it is not running (KRaft mode, after the one-time `kafka-storage` format):
 ```
@@ -163,11 +190,11 @@ Each physical warehouse runs its own WarehouseService with its own `warehouse.id
 | HTTP (`server.port`) | 8080 | 8081 |
 | Database | `postgres` | `warehouse_w2` (same `warehouse` schema inside) |
 
-1. Create the database once (Docker option A already did this):
+1. Create the database once (the Docker Postgres already did this):
    ```
    psql -U postgres -c "create database warehouse_w2"
    ```
-2. Keep w1, Central and the client running. Start the second warehouse from the `WarehouseService` folder:
+2. Keep w1, Central and the client running (in Docker or IntelliJ). Start the second warehouse from the `WarehouseService` folder:
    ```
    mvn spring-boot:run -Dspring-boot.run.profiles=w2
    ```
