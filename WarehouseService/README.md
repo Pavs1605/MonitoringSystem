@@ -7,7 +7,7 @@ Design and decisions: [architecture.md](architecture.md).
 ## Run locally
 
 Prerequisites (settings in `src/main/resources/application.properties`):
-- PostgreSQL on `localhost:5432` with a database `warehouse`, user `warehouse`, password `warehouse`.
+- PostgreSQL on `localhost:5432`, database `postgres`, user `postgres`, password `postgres`. Tables go into the `warehouse` schema, which is created automatically if missing.
 - Kafka on `localhost:9092`.
 
 1. Start the service: run `WarehouseApplication` in IntelliJ, or

@@ -61,6 +61,24 @@ class OutboxPollerIntegrationTest extends IntegrationTestBase {
     }
 
     @Test
+    void unitInTheMessageComesFromTheSensorTableAtSendTime() throws Exception {
+        when(kafkaTemplate.send(anyString(), anyString(), anyString()))
+                .thenReturn(CompletableFuture.completedFuture(new SendResult<>(null, null)));
+        jdbc.update("update sensor set unit = 'FAHRENHEIT' where sensor_id = 't2'");
+        try {
+            readingService.save(new ValidPacket("t2", "100", Instant.now()));
+
+            poller.poll();
+
+            ArgumentCaptor<String> json = ArgumentCaptor.forClass(String.class);
+            verify(kafkaTemplate).send(eq(TOPIC), eq("w1:t2"), json.capture());
+            assertThat(objectMapper.readTree(json.getValue()).get("unit").asText()).isEqualTo("FAHRENHEIT");
+        } finally {
+            jdbc.update("update sensor set unit = 'CELSIUS' where sensor_id = 't2'");
+        }
+    }
+
+    @Test
     void sendsABatchInParallel() {
         when(kafkaTemplate.send(anyString(), anyString(), anyString()))
                 .thenReturn(CompletableFuture.completedFuture(new SendResult<>(null, null)));
