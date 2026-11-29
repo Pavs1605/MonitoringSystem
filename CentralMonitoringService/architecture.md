@@ -10,7 +10,7 @@
 
 - Kafka, one topic per sensor type: `readings_sensor_<type>_topic` (e.g. `readings_sensor_temperature_topic`).
   DLQ topics `<topic>_dlq` exist but are not consumed by Central.
-- Message key = sensorId. JSON value fields: readingId, sensorId, sensorType, value (string), unit, receivedAt.
+- Message key = `<warehouseId>:<sensorId>` (e.g. `w1:t1`, D39). JSON value fields: readingId, warehouseId, sensorId, sensorType, value (string), unit, receivedAt.
 - The warehouse does not convert units; Central receives the unit the sensor sends.
 
 ## 3. Components and flow
