@@ -42,14 +42,14 @@ Other relevant points from the brief:
 | D4 | **One service with two UDP listeners**: temperature on **3344**, humidity on **3355**, both via **Reactor Netty `UdpServer`**. | Ports come from the brief; Reactor Netty is reactive (brief requirement) and is the same library the senders use. |
 | D5 | Listener **host and ports are configurable**. | Pavithra's principle: settings are configurable by default. |
 | D6 | **One shared handler** for both listeners, no class hierarchy. If a new payload format appears later, parsing is extracted behind an interface then. | Both types share one payload format, so a hierarchy would be over-engineering now. |
-| D7 | **Sensor type is decided by the listening port only.** The payload format stays exactly as in the brief (no type field added). The type itself is stored in the `sensor` table (D29); the port is used to check that the sensor belongs on that port (D9). | The brief already separates types by port; changing the payload would break the brief's format. |
+| D7 | **Sensor type is decided by the listening port only.** The payload format stays exactly as in the brief (no type field added). The type itself is stored in the `sensor` table (D29); the port is used to check that the sensor belongs on that port (D9). *(Revised 2026-11-29, D42: the port also decides the unit; there is no `sensor` table.)* | The brief already separates types by port; changing the payload would break the brief's format. |
 
 ### Parsing and validation
 
 | # | Decision | Reason |
 |---|---|---|
 | D8 | **Strict brief format** (`sensor_id=<id>; value=<number>`); number parsing per D31. Leading/trailing whitespace is stripped before the check, so a trailing line ending from netcat/echo (`\n`, `\r\n`) is accepted. | Matches the brief's format. The brief suggests netcat, and `echo "..." \| nc -u` adds a newline; tested in `PacketParserTest` and `UdpToDatabaseIntegrationTest` (2026-11-29). |
-| D9 | A packet is **validated in code before it is saved to the DB**: (a) format, (b) the sensor id exists in the **in-memory sensor cache** (D30) and its type matches the listening port (per-port allow-list), (c) the **value type matches what that sensor expects** (numeric for temperature and humidity). A packet that fails any check is dropped (D11). | Stops junk and unknown senders from entering the database; the type check also catches a sensor sending to the wrong port; the value check means only valid values reach storage. |
+| D9 | A packet is **validated in code before it is saved to the DB**: (a) format, (b) the sensor id exists in the **in-memory sensor cache** (D30) and its type matches the listening port (per-port allow-list), (c) the **value type matches what that sensor expects** (numeric for temperature and humidity). A packet that fails any check is dropped (D11). *(Revised 2026-11-29, D42: (b) is removed, there is no allow-list; (a) and (c) stay.)* | Stops junk and unknown senders from entering the database; the type check also catches a sensor sending to the wrong port; the value check means only valid values reach storage. |
 | D10 | **No min/max range check in the warehouse.** | Thresholds are Central's job (D2); dropping out-of-range values here could hide real alarms. |
 | D11 | **Invalid packets are dropped** and logged at **WARN** with the payload **truncated to ~100 characters**; the listener stream continues. | UDP has no reply channel, so there is nobody to send an error to. Truncation keeps a huge or garbage packet from bloating the log. Known limitation: a flood of bad packets floods the log (rate-limited logging is a future improvement). |
 | D12 | **No ordering** of readings is required. | Each reading is judged on its own. |
@@ -62,14 +62,14 @@ Other relevant points from the brief:
 | D14 | **PostgreSQL**, accessed through **JDBC / Spring Data JPA**. Schema managed by **Liquibase**. | Postgres is OK'd by the interviewer; JPA is the familiar path; Liquibase keeps schema changes versioned and repeatable. |
 | D15 | Readings have **no range constraints** and **no unique constraint on sensor id** (one sensor has many readings). | Range checks are not the warehouse's job (D10). |
 | D16 | The database also serves as the **reading history**. | Readings are kept after they are published. |
-| D27 | **One generic `readings` table** for all sensor types. Columns: `id` (UUID v7, D17), `sensor_id`, `value` (D33), `received_at` (D13). Type and unit come from a **join on `sensor`** (D29). | Scales to N sensor types without schema changes: a new type is data, not a new table. Type and unit are stored once per sensor, not on every reading. |
-| D29 | **`sensor` reference table** with `sensor_id`, `sensor_type`, `unit` (e.g. `CELSIUS`, `PERCENT`). **Rows are seeded by Liquibase.** It is the **source of truth for sensors and the allow-list**. | One place defines which sensors exist and what they measure; seeding with Liquibase keeps it versioned with the schema. *(reason drafted, to confirm)* |
-| D30 | The `sensor` table is **loaded into an in-memory cache in Spring at startup**; validation lookups (D9) **use the cache**, not the database. | Avoids a database round trip per packet on the receive path. *(reason drafted, to confirm)* |
+| D27 | **One generic `readings` table** for all sensor types. Columns: `id` (UUID v7, D17), `sensor_id`, `value` (D33), `received_at` (D13). Type and unit come from a **join on `sensor`** (D29). *(Revised 2026-11-29, D42: `sensor_type` and `unit` are columns of `readings`, filled at receive time.)* | Scales to N sensor types without schema changes: a new type is data, not a new table. Type and unit are stored once per sensor, not on every reading. |
+| D29 | **`sensor` reference table** with `sensor_id`, `sensor_type`, `unit` (e.g. `CELSIUS`, `PERCENT`). **Rows are seeded by Liquibase.** It is the **source of truth for sensors and the allow-list**. *(Superseded 2026-11-29 by D42.)* | One place defines which sensors exist and what they measure; seeding with Liquibase keeps it versioned with the schema. *(reason drafted, to confirm)* |
+| D30 | The `sensor` table is **loaded into an in-memory cache in Spring at startup**; validation lookups (D9) **use the cache**, not the database. *(Superseded 2026-11-29 by D42.)* | Avoids a database round trip per packet on the receive path. *(reason drafted, to confirm)* |
 | D31 | **Decimal instead of integer** when parsing values (integers and decimals such as `23.5` are both accepted). | Real sensor readings can be fractional. *(reason drafted, to confirm)* |
 | D32 | **No unit conversion in the warehouse.** The value is stored as received. The unit is **`sensor.unit`** (the unit the sensor sends, from the `sensor` table) and travels with the Kafka message, so Central knows how to read the value. | The stored data stays exactly what the sensor sent. *(reason drafted, to confirm)* |
 | D33 | The readings `value` column is **VARCHAR**. | A value can be a decimal, an integer, or even text for a future sensor, so the column does not tie the table to one numeric type. |
-| D34 | The sensor cache (D30) is refreshed **manually by an admin through an API endpoint** that reloads it from the `sensor` table. The refresh only reloads the cache; it does not create Kafka topics. A new sensor **type** needs config changes (a new UDP listener) and a restart, which creates its topics. | A new sensor of an existing type does not need a restart, and the admin controls when the change takes effect. Keeping refresh to the cache keeps it simple. *(first part of reason drafted, to confirm)* |
-| D35 | `readings.sensor_id` has a **foreign key** to `sensor.sensor_id`. | The database guarantees every reading belongs to a known sensor. *(reason drafted, to confirm)* |
+| D34 | The sensor cache (D30) is refreshed **manually by an admin through an API endpoint** that reloads it from the `sensor` table. The refresh only reloads the cache; it does not create Kafka topics. A new sensor **type** needs config changes (a new UDP listener) and a restart, which creates its topics. *(Superseded 2026-11-29 by D42.)* | A new sensor of an existing type does not need a restart, and the admin controls when the change takes effect. Keeping refresh to the cache keeps it simple. *(first part of reason drafted, to confirm)* |
+| D35 | `readings.sensor_id` has a **foreign key** to `sensor.sensor_id`. *(Superseded 2026-11-29 by D42.)* | The database guarantees every reading belongs to a known sensor. *(reason drafted, to confirm)* |
 | D17 | **Reading id: UUID v7** (time-ordered), stored in a native Postgres **`uuid`** column, **generated by the warehouse on receipt** with **java-uuid-generator** (`com.fasterxml.uuid`, `Generators.timeBasedEpochGenerator()`). No sensor-id prefix; `sensor_id` is its own column. | Unique without a database round trip; time-ordered, so inserts are near-sequential and the B-tree index stays efficient. Used downstream for **duplicate detection**. |
 
 ### Outbox (hand-off to Kafka)
@@ -78,7 +78,7 @@ Other relevant points from the brief:
 |---|---|---|
 | D18 | **Outbox pattern.** The handler calls a service method that inserts the **reading row and an outbox row in one `@Transactional`**. **No Kafka send in this path.** | Prevents loss: either both rows are committed or neither is. Chosen over parallel writes (DB + Kafka) and Kafka-first, which can lose or diverge when one side fails. **The no-loss guarantee starts once the reading is committed.** |
 | D19 | A **poller / scheduler** with a **configurable interval** publishes outbox rows to Kafka later (designed in the Kafka step). | Keeps the receive path fast and independent of Kafka being up. |
-| D28 | **One generic `outbox` table** for all sensor types. Columns: `id` (UUID), `reading_id` (**FK to `readings.id`**), `retry_count`, `status` (D20), `created_at`, `last_updated_at`, `next_attempt_at` (added 2026-11-29, D40). **No payload copy:** the poller reads the reading and the sensor config through the reference id (joins `readings` and `sensor`). | No data is replicated in two places. The poller reads one table, and adding a sensor type needs no schema change. |
+| D28 | **One generic `outbox` table** for all sensor types. Columns: `id` (UUID), `reading_id` (**FK to `readings.id`**), `retry_count`, `status` (D20), `created_at`, `last_updated_at`, `next_attempt_at` (added 2026-11-29, D40). **No payload copy:** the poller reads the reading through the reference id (since D42 the reading row carries type and unit; no `sensor` join). | No data is replicated in two places. The poller reads one table, and adding a sensor type needs no schema change. |
 | D20 | Outbox **status column**: `pending` / `in_progress` / `sent` / `failed`. | Tracks each row's publishing state for the poller. `failed` marks rows that can never be sent (non-retryable error) or that are still unsent after `give-up-after` (D40). A broker outage does **not** make a row `failed`. |
 | D21 | **Kafka message key = `sensor_id`**; the reading UUID travels in the message body/header. *(Superseded 2026-11-29 by Central D39: key = `<warehouseId>:<sensorId>`, e.g. `w1:t1`; the message also carries `warehouseId` from `warehouse.id` (Central D36).)* | Same sensor → same partition; the UUID lets Central detect duplicates (D17). |
 
@@ -118,11 +118,17 @@ Other relevant points from the brief:
 |---|---|---|
 | D41 | A second warehouse is the **same service with the `w2` profile** (`application-w2.properties`): `warehouse.id=w2`, HTTP 8081, UDP 4344/4355, database `warehouse_w2` (same `warehouse` schema inside). Everything else is inherited. Both warehouses publish to the same topics; the key `w2:t1` keeps the sensors apart (Central D39). | No code change: every per-warehouse setting is already a property. A separate database (not a second schema) is used because the Liquibase SQL files name the `warehouse` schema. |
 
+### Unit and type on each reading (added 2026-11-29)
+
+| # | Decision | Reason |
+|---|---|---|
+| D42 | **Sensor type and unit are stored on every `readings` row when the packet is received**, taken from the UDP listener it arrived on: `warehouse.udp.listeners[n].unit` (default `CELSIUS` on the temperature port, `PERCENT` on the humidity port; configurable, and startup fails if a listener has no type or unit). The **`sensor` table, the in-memory sensor cache, the refresh endpoint (`POST /admin/sensors/refresh`) and the `readings → sensor` foreign key are removed** (Liquibase `006-readings-type-unit.sql`; existing rows are back-filled from `sensor` before it is dropped). Any sensor id with a valid format is accepted on a port (no allow-list). Topics are created from the listener types. A unit sent inside the UDP packet is a future improvement (section 9). Supersedes D29, D30, D34, D35 and part of D7, D9, D27, D28. | Review N2: the unit used to be looked up when the reading was **sent**, so changing a sensor's unit relabelled readings still waiting in the outbox (a pending `36` °C went out as `36 FAHRENHEIT`, so no alarm) and the whole history. Storing type and unit with the reading fixes that, and the duplication per row is accepted. Dropping the sensor table removes the cache, the refresh API and a join from the publish path; the trade-off is that unknown sensor ids are no longer rejected. |
+
 ## 4. Components
 
 - **UDP listeners (D4–D7):** two Reactor Netty `UdpServer`s, one per port, both feeding the same handler with the type implied by the port.
-- **Handler (D6, D8–D13):** parses the payload, validates format and allow-list, drops and logs invalid packets, stamps the received time, then hands the reading to the service on the virtual-thread scheduler (D22, D25).
-- **Reading service (D18):** one `@Transactional` method that generates the UUID v7 (D17), inserts the reading into the generic `readings` table (D27) and inserts an outbox row referencing the reading with status `pending` (D28).
+- **Handler (D6, D8–D13, D42):** parses and validates the payload, drops and logs invalid packets, stamps the received time, takes type and unit from its listener, then hands the reading to the service on the virtual-thread scheduler (D22, D25).
+- **Reading service (D18):** one `@Transactional` method that generates the UUID v7 (D17), inserts the reading, with its type and unit (D42), into the generic `readings` table (D27) and inserts an outbox row referencing the reading with status `pending` (D28).
 - **Outbox poller (D19–D21, section 8):** scheduled; resets stuck rows, claims a batch, sends it to Kafka in parallel (one attempt per row), then marks each row sent, schedules a retry with backoff (row stays pending), or marks it failed (+ DLQ for non-retryable errors) (D40).
 
 ## 5. Data flow (receiver part)
@@ -133,9 +139,9 @@ sensors ── UDP "sensor_id=h1; value=40" ──> :3355 (humidity UdpServer)  
                                                                             v
                                          shared handler (on Netty event loop)
                                            1. parse (strict format)
-                                           2. validate (per-port allow-list)
+                                           2. validate (format, numeric value)
                                               └─ invalid → WARN (≤100 chars), drop
-                                           3. stamp received time
+                                           3. stamp received time; type + unit from the listener (D42)
                                                                             │
                          Mono.fromCallable(() -> service.save(..))          │
                          .subscribeOn(virtual-thread scheduler)             v
@@ -195,3 +201,5 @@ Already decided for the Kafka step (2026-11-28):
 - Sensor health / staleness check in Central (alert when a sensor stops sending).
 - Multiple warehouse instances with poller coordination (ShedLock, or `SELECT ... FOR UPDATE SKIP LOCKED`).
 - Rate-limited logging for bad packets.
+- Unit inside the UDP packet (e.g. `sensor_id=t1; value=95; unit=FAHRENHEIT`), falling back to the listener's unit when it is missing (D42). Today the unit is fixed per port.
+- Optional sensor allow-list again (e.g. from config), if unknown sensor ids must be rejected (D42).

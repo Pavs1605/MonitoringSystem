@@ -2,38 +2,27 @@ package com.monitoring.warehouse.service;
 
 import java.time.Instant;
 
+import com.monitoring.warehouse.config.WarehouseProperties.Listener;
 import com.monitoring.warehouse.dto.ParsedPacket;
-import com.monitoring.warehouse.dto.SensorInfo;
 import com.monitoring.warehouse.dto.ValidPacket;
-import com.monitoring.warehouse.exception.InvalidPacketException;
 import org.springframework.stereotype.Component;
 
 /**
- * D9: validation in code, before anything is saved:
- * (a) format (via {@link PacketParser}),
- * (b) the sensor exists in the in-memory sensor cache (D30) and its type matches the listening port (D7),
- * (c) the value type matches what the sensor expects (numeric, enforced by the parser).
- * No min/max range check (D10).
+ * D9: validation in code, before anything is saved: (a) format and (c) numeric value, both via {@link PacketParser}.
+ * D42: there is no sensor allow-list any more; the listener the packet arrived on gives its sensor type (D7)
+ * and unit. No min/max range check (D10).
  */
 @Component
 public class PacketValidator {
 
     private final PacketParser parser;
-    private final SensorCache sensorCache;
 
-    public PacketValidator(PacketParser parser, SensorCache sensorCache) {
+    public PacketValidator(PacketParser parser) {
         this.parser = parser;
-        this.sensorCache = sensorCache;
     }
 
-    public ValidPacket validate(String payload, String listenerSensorType, Instant receivedAt) {
+    public ValidPacket validate(String payload, Listener listener, Instant receivedAt) {
         ParsedPacket parsed = parser.parse(payload);
-        SensorInfo sensor = sensorCache.find(parsed.sensorId())
-                .orElseThrow(() -> new InvalidPacketException("unknown sensor '" + parsed.sensorId() + "'"));
-        if (!sensor.sensorType().equalsIgnoreCase(listenerSensorType)) {
-            throw new InvalidPacketException("sensor '" + parsed.sensorId() + "' is " + sensor.sensorType()
-                    + " but arrived on the " + listenerSensorType + " port");
-        }
-        return new ValidPacket(parsed.sensorId(), parsed.value(), receivedAt);
+        return new ValidPacket(parsed.sensorId(), listener.sensorType(), parsed.value(), listener.unit(), receivedAt);
     }
 }

@@ -3,6 +3,7 @@ package com.monitoring.warehouse.udp;
 import java.time.Instant;
 
 import com.monitoring.warehouse.config.WarehouseProperties;
+import com.monitoring.warehouse.config.WarehouseProperties.Listener;
 import com.monitoring.warehouse.exception.InvalidPacketException;
 import com.monitoring.warehouse.service.PacketValidator;
 import com.monitoring.warehouse.service.ReadingService;
@@ -13,7 +14,7 @@ import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Scheduler;
 
 /**
- * D6: one shared handler for every listener; the listener passes its sensor type (D7).
+ * D6: one shared handler for every listener; the listener passes itself, for its sensor type (D7) and unit (D42).
  *
  * <p>Per packet: stamp received time (D13) -> validate (D9) -> save on a virtual thread (D22).
  * Any error is caught per packet by onErrorResume inside flatMap (D24), so one bad packet or one
@@ -38,13 +39,14 @@ public class PacketHandler {
     }
 
     /** Turns the stream of payloads from one listener into a stream that never errors. */
-    public Flux<Void> handle(Flux<String> payloads, String sensorType) {
-        return payloads.flatMap(payload -> handleOne(payload, sensorType, Instant.now()));
+    public Flux<Void> handle(Flux<String> payloads, Listener listener) {
+        return payloads.flatMap(payload -> handleOne(payload, listener, Instant.now()));
     }
 
-    Mono<Void> handleOne(String payload, String sensorType, Instant receivedAt) {
+    Mono<Void> handleOne(String payload, Listener listener, Instant receivedAt) {
+        String sensorType = listener.sensorType();
         // Validation is cheap and runs on the event loop; the blocking save is moved to a virtual thread.
-        return Mono.fromCallable(() -> validator.validate(payload, sensorType, receivedAt))
+        return Mono.fromCallable(() -> validator.validate(payload, listener, receivedAt))
                 .flatMap(valid -> Mono.fromCallable(() -> readingService.save(valid))
                         .subscribeOn(blockingScheduler))
                 .doOnNext(id -> log.info("Stored {} reading {} : {}", sensorType, id, payload.strip()))

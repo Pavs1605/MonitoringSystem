@@ -34,7 +34,7 @@ public class UdpListeners {
         this.handler = handler;
     }
 
-    /** Bind after startup, so the sensor cache is loaded before the first packet arrives. */
+    /** Bind after startup, once the database and Kafka setup are done. */
     @EventListener(ApplicationReadyEvent.class)
     public void start() {
         String host = properties.udp().host();
@@ -55,7 +55,7 @@ public class UdpListeners {
                 .host(host)
                 .port(listener.port())
                 .handle((in, out) -> handler.handle(
-                        in.receive().asString(StandardCharsets.UTF_8), listener.sensorType()))
+                        in.receive().asString(StandardCharsets.UTF_8), listener))
                 .bind()
                 .<Connection>map(connection -> connection)
                 .doOnNext(connection -> {

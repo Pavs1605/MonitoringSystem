@@ -33,7 +33,8 @@ public class ReadingService {
     public UUID save(ValidPacket packet) {
         UUID readingId = uuidV7Generator.generate();
         // persist (not merge): ids are assigned here, so there is no need to SELECT first
-        entityManager.persist(new Reading(readingId, packet.sensorId(), packet.value(), packet.receivedAt()));
+        entityManager.persist(new Reading(readingId, packet.sensorId(), packet.sensorType(), packet.value(), packet.unit(),
+                packet.receivedAt()));
         entityManager.persist(OutboxEntry.pending(uuidV7Generator.generate(), readingId, Instant.now()));
         return readingId;
     }

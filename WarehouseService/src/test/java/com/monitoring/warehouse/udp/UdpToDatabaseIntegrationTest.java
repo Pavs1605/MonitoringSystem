@@ -29,6 +29,8 @@ class UdpToDatabaseIntegrationTest extends IntegrationTestBase {
         Map<String, Object> reading = jdbc.queryForMap("select * from readings");
         assertThat(reading.get("SENSOR_ID")).isEqualTo("t1");
         assertThat(reading.get("VALUE")).isEqualTo("36.5");
+        assertThat(reading.get("SENSOR_TYPE")).isEqualTo("TEMPERATURE"); // D42: from the listener
+        assertThat(reading.get("UNIT")).isEqualTo("CELSIUS");
         assertThat(reading.get("RECEIVED_AT")).isNotNull();
 
         Map<String, Object> outbox = jdbc.queryForMap("select * from outbox");
@@ -41,8 +43,7 @@ class UdpToDatabaseIntegrationTest extends IntegrationTestBase {
     void invalidPacketsAreDroppedAndTheListenerKeepsWorking() throws Exception {
         send("TEMPERATURE", "garbage");                     // bad format
         send("TEMPERATURE", "sensor_id=t1; value=hot");     // text value
-        send("TEMPERATURE", "sensor_id=x9; value=30");      // unknown sensor
-        send("TEMPERATURE", "sensor_id=h1; value=40");      // humidity sensor on the temperature port
+        send("TEMPERATURE", "sensor_id=t1;value=30");       // missing space
         send("TEMPERATURE", "sensor_id=t2; value=30");      // valid: proves the stream did not terminate
 
         await().atMost(Duration.ofSeconds(5)).until(() -> count("readings") == 1);
@@ -66,7 +67,10 @@ class UdpToDatabaseIntegrationTest extends IntegrationTestBase {
         send("HUMIDITY", "sensor_id=h2; value=55");
 
         await().atMost(Duration.ofSeconds(5)).until(() -> count("readings") == 1);
-        assertThat(jdbc.queryForObject("select sensor_id from readings", String.class)).isEqualTo("h2");
+        Map<String, Object> reading = jdbc.queryForMap("select sensor_id, sensor_type, unit from readings");
+        assertThat(reading.get("SENSOR_ID")).isEqualTo("h2");
+        assertThat(reading.get("SENSOR_TYPE")).isEqualTo("HUMIDITY");
+        assertThat(reading.get("UNIT")).isEqualTo("PERCENT");
     }
 
     private void send(String sensorType, String payload) throws Exception {

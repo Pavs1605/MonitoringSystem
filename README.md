@@ -90,7 +90,7 @@ Run each with the green arrow in IntelliJ, or with the command shown, from the p
 
 | # | Project | IntelliJ main class | Terminal | Ready when the log shows |
 |---|---|---|---|---|
-| 1 | `WarehouseService` | `WarehouseApplication` | `mvn spring-boot:run` | `TEMPERATURE listener bound on ...:3344`, `HUMIDITY listener bound on ...:3355`, `Sensor cache loaded: 4 sensors [h1, h2, t1, t2]` |
+| 1 | `WarehouseService` | `WarehouseApplication` | `mvn spring-boot:run` | `TEMPERATURE listener bound on ...:3344`, `HUMIDITY listener bound on ...:3355` |
 | 2 | `CentralMonitoringService` | `CentralMonitoringApplication` | `mvn spring-boot:run` | `Netty started on port 9000` and partitions assigned for group `central-monitoring-service` |
 | 3 | `MonitoringClient` | `MonitoringClientApp` | `mvn compile exec:java` | `Connected to ws://localhost:9000/ws/readings` |
 | 4 | `TemperatureSensor`, `HumiditySensor` (optional) | `TemperatureSensorApp`, `HumiditySensorApp` | `mvn compile exec:java` | `Sent [sensor_id=t1; value=...]` |
@@ -130,27 +130,20 @@ powershell -c "$c=New-Object Net.Sockets.UdpClient; $b=[Text.Encoding]::UTF8.Get
 
 Each logs `WARN ... Dropped invalid packet on ... port (...)` in the WarehouseService and reaches neither Central nor the client:
 ```
-:: unknown sensor
-powershell -c "$c=New-Object Net.Sockets.UdpClient; $b=[Text.Encoding]::UTF8.GetBytes('sensor_id=t9; value=30'); [void]$c.Send($b,$b.Length,'localhost',3344)"
-:: humidity sensor on the temperature port
-powershell -c "$c=New-Object Net.Sockets.UdpClient; $b=[Text.Encoding]::UTF8.GetBytes('sensor_id=h1; value=30'); [void]$c.Send($b,$b.Length,'localhost',3344)"
+:: missing space after the semicolon
+powershell -c "$c=New-Object Net.Sockets.UdpClient; $b=[Text.Encoding]::UTF8.GetBytes('sensor_id=t9;value=30'); [void]$c.Send($b,$b.Length,'localhost',3344)"
 :: wrong format / non-numeric value
 powershell -c "$c=New-Object Net.Sockets.UdpClient; $b=[Text.Encoding]::UTF8.GetBytes('sensor_id=t1;value=hot'); [void]$c.Send($b,$b.Length,'localhost',3344)"
 ```
+Any sensor id with a valid format is accepted on either port; the port decides its type and unit (W-D42).
 
-### 6. Fahrenheit (unit conversion in Central)
+### 6. Units (and the Fahrenheit conversion in Central)
 
-The unit comes from the warehouse `sensor` table. Switch t2 to Fahrenheit, reload the warehouse cache, and send 100 °F (37.8 °C):
+Each reading is stored with the unit of the port it arrived on (W-D42): `CELSIUS` on 3344 and `PERCENT` on 3355, set in `WarehouseService/src/main/resources/application.properties` (`warehouse.udp.listeners[n].unit`). Check it in the database:
 ```
-psql -U postgres -d postgres -c "update warehouse.sensor set unit='FAHRENHEIT' where sensor_id='t2'"
-curl -X POST http://localhost:8080/admin/sensors/refresh
-powershell -c "$c=New-Object Net.Sockets.UdpClient; $b=[Text.Encoding]::UTF8.GetBytes('sensor_id=t2; value=100'); [void]$c.Send($b,$b.Length,'localhost',3344)"
+psql -U postgres -d postgres -c "select sensor_id, sensor_type, value, unit from warehouse.readings order by received_at desc limit 5"
 ```
-Central logs `******* w1 t2 sensor value 100 FAHRENHEIT (37.8 CELSIUS) has crossed threshold 35 CELSIUS on ... *******`; the client gets the value as sent (`100`, `FAHRENHEIT`). Send `value=95` (exactly 35 °C) for a READING only. Switch back afterwards:
-```
-psql -U postgres -d postgres -c "update warehouse.sensor set unit='CELSIUS' where sensor_id='t2'"
-curl -X POST http://localhost:8080/admin/sensors/refresh
-```
+To see Central convert Fahrenheit, set `warehouse.udp.listeners[0].unit=FAHRENHEIT` and restart the WarehouseService (Docker: `docker compose up -d --build warehouse-service`), then send `sensor_id=t2; value=100` to 3344. Central logs `******* w1 t2 sensor value 100 FAHRENHEIT (37.8 CELSIUS) has crossed threshold 35 CELSIUS on ... *******`; `value=95` (exactly 35 °C) is only a READING. Readings stored before the change keep `CELSIUS`. Set it back to `CELSIUS` afterwards. A unit sent inside the UDP packet is a future improvement.
 
 ### 7. Check the database and Kafka
 
@@ -171,7 +164,7 @@ docker exec -it monitoring-postgres psql -U postgres -d postgres -c "select r.se
 docker exec -it monitoring-kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group central-monitoring-service
 docker exec -it monitoring-kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic readings_sensor_temperature_topic --from-beginning --property print.key=true
 ```
-For the Fahrenheit test (step 6) use `docker exec -it monitoring-postgres psql -U postgres -d postgres -c "..."` in place of `psql ...`.
+For step 6 use `docker exec -it monitoring-postgres psql -U postgres -d postgres -c "..."` in place of `psql ...`.
 
 ### 8. Failure checks (optional)
 
@@ -199,7 +192,7 @@ Each physical warehouse runs its own WarehouseService with its own `warehouse.id
    mvn spring-boot:run -Dspring-boot.run.profiles=w2
    ```
    In IntelliJ: copy the `WarehouseApplication` run configuration and set *Active profiles* to `w2` (or add the program argument `--spring.profiles.active=w2`).
-   It logs `TEMPERATURE listener bound on ...:4344`, `HUMIDITY listener bound on ...:4355`, and seeds its own t1, t2, h1, h2.
+   It logs `TEMPERATURE listener bound on ...:4344` and `HUMIDITY listener bound on ...:4355`.
 3. Send the same sensor ids to each warehouse:
    ```
    echo sensor_id=t1; value=30 | ncat -u localhost 3344

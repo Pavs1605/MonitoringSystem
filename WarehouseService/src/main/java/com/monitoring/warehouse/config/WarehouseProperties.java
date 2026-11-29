@@ -17,8 +17,17 @@ public record WarehouseProperties(String id, Udp udp, Outbox outbox, Kafka kafka
     public record Udp(String host, List<Listener> listeners, int logPayloadMaxLength) {
     }
 
-    /** D7: the listening port decides the sensor type. */
-    public record Listener(String sensorType, int port) {
+    /**
+     * D7: the listening port decides the sensor type. D42: it also decides the unit stored with every reading
+     * received on it (CELSIUS for temperature, PERCENT for humidity by default).
+     */
+    public record Listener(String sensorType, int port, String unit) {
+        public Listener {
+            if (sensorType == null || sensorType.isBlank() || unit == null || unit.isBlank()) {
+                throw new IllegalArgumentException(
+                        "Each warehouse.udp.listeners[n] needs sensor-type and unit (port " + port + ")");
+            }
+        }
     }
 
     /**

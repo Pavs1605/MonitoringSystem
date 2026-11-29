@@ -4,7 +4,7 @@ import java.time.Instant;
 import java.util.UUID;
 
 /**
- * One claimed outbox row joined with its reading and sensor (D28: read through the reference id).
+ * One claimed outbox row joined with its reading (D28: read through the reference id; D42: type and unit from the reading).
  * Also the JSON body sent to Kafka, minus {@code outboxId}, {@code retryCount} and {@code createdAt}
  * (see {@link ReadingMessage}); those two drive the retry backoff and the give-up check (review F2).
  */

@@ -46,7 +46,7 @@ class OutboxPollerIntegrationTest extends IntegrationTestBase {
         when(kafkaTemplate.send(anyString(), anyString(), anyString()))
                 .thenReturn(CompletableFuture.completedFuture(new SendResult<>(null, null)));
         Instant receivedAt = Instant.parse("2026-11-28T16:49:11.123Z");
-        UUID readingId = readingService.save(new ValidPacket("t1", "31", receivedAt));
+        UUID readingId = readingService.save(new ValidPacket("t1", "TEMPERATURE", "31", "CELSIUS", receivedAt));
 
         poller.poll();
 
@@ -66,21 +66,22 @@ class OutboxPollerIntegrationTest extends IntegrationTestBase {
     }
 
     @Test
-    void unitInTheMessageComesFromTheSensorTableAtSendTime() throws Exception {
+    void unitInTheMessageIsTheOneStoredWhenTheReadingWasReceived() throws Exception { // D42 (review N2)
         when(kafkaTemplate.send(anyString(), anyString(), anyString()))
                 .thenReturn(CompletableFuture.completedFuture(new SendResult<>(null, null)));
-        jdbc.update("update sensor set unit = 'FAHRENHEIT' where sensor_id = 't2'");
-        try {
-            readingService.save(new ValidPacket("t2", "100", Instant.now()));
+        UUID readingId = readingService.save(new ValidPacket("t2", "TEMPERATURE", "100", "FAHRENHEIT", Instant.now()));
+        UUID other = readingService.save(new ValidPacket("t2", "TEMPERATURE", "36", "CELSIUS", Instant.now()));
 
-            poller.poll();
+        poller.poll();
 
-            ArgumentCaptor<String> json = ArgumentCaptor.forClass(String.class);
-            verify(kafkaTemplate).send(eq(TOPIC), eq("w1:t2"), json.capture());
-            assertThat(objectMapper.readTree(json.getValue()).get("unit").asText()).isEqualTo("FAHRENHEIT");
-        } finally {
-            jdbc.update("update sensor set unit = 'CELSIUS' where sensor_id = 't2'");
-        }
+        ArgumentCaptor<String> json = ArgumentCaptor.forClass(String.class);
+        verify(kafkaTemplate, times(2)).send(eq(TOPIC), eq("w1:t2"), json.capture());
+        assertThat(json.getAllValues()).extracting(v -> objectMapper.readTree(v).get("unit").asText())
+                .containsExactlyInAnyOrder("FAHRENHEIT", "CELSIUS");
+        assertThat(jdbc.queryForObject("select unit from readings where id = ?", String.class, readingId))
+                .isEqualTo("FAHRENHEIT");
+        assertThat(jdbc.queryForObject("select unit from readings where id = ?", String.class, other))
+                .isEqualTo("CELSIUS");
     }
 
     @Test
@@ -88,7 +89,7 @@ class OutboxPollerIntegrationTest extends IntegrationTestBase {
         when(kafkaTemplate.send(anyString(), anyString(), anyString()))
                 .thenReturn(CompletableFuture.completedFuture(new SendResult<>(null, null)));
         for (int i = 0; i < 5; i++) {
-            readingService.save(new ValidPacket("t1", String.valueOf(30 + i), Instant.now()));
+            readingService.save(new ValidPacket("t1", "TEMPERATURE", String.valueOf(30 + i), "CELSIUS", Instant.now()));
         }
 
         poller.poll();
@@ -103,7 +104,7 @@ class OutboxPollerIntegrationTest extends IntegrationTestBase {
         when(kafkaTemplate.send(eq(TOPIC), anyString(), anyString()))
                 .thenAnswer(inv -> CompletableFuture.failedFuture(new RuntimeException("broker down")))
                 .thenReturn(CompletableFuture.completedFuture(new SendResult<>(null, null)));
-        UUID readingId = readingService.save(new ValidPacket("t1", "40", Instant.now()));
+        UUID readingId = readingService.save(new ValidPacket("t1", "TEMPERATURE", "40", "CELSIUS", Instant.now()));
         Instant before = Instant.now();
 
         poller.poll();
@@ -126,7 +127,7 @@ class OutboxPollerIntegrationTest extends IntegrationTestBase {
     void longOutageNeverMarksTheRowFailed() { // review F2: retried until Kafka is back
         when(kafkaTemplate.send(eq(TOPIC), anyString(), anyString()))
                 .thenAnswer(inv -> CompletableFuture.failedFuture(new RuntimeException("broker down")));
-        UUID readingId = readingService.save(new ValidPacket("t1", "40", Instant.now()));
+        UUID readingId = readingService.save(new ValidPacket("t1", "TEMPERATURE", "40", "CELSIUS", Instant.now()));
 
         for (int i = 0; i < 10; i++) {
             makeDue(readingId);
@@ -145,7 +146,7 @@ class OutboxPollerIntegrationTest extends IntegrationTestBase {
                         new KafkaException("send failed", new RecordTooLargeException("too large"))));
         when(kafkaTemplate.send(eq(DLQ), anyString(), anyString()))
                 .thenReturn(CompletableFuture.completedFuture(new SendResult<>(null, null)));
-        UUID readingId = readingService.save(new ValidPacket("t1", "40", Instant.now()));
+        UUID readingId = readingService.save(new ValidPacket("t1", "TEMPERATURE", "40", "CELSIUS", Instant.now()));
 
         poller.poll();
 
@@ -159,7 +160,7 @@ class OutboxPollerIntegrationTest extends IntegrationTestBase {
     void rowOlderThanGiveUpAfterIsMarkedFailedWithoutDlq() { // review F2: 24 h cap
         when(kafkaTemplate.send(eq(TOPIC), anyString(), anyString()))
                 .thenAnswer(inv -> CompletableFuture.failedFuture(new RuntimeException("broker down")));
-        UUID readingId = readingService.save(new ValidPacket("t1", "40", Instant.now()));
+        UUID readingId = readingService.save(new ValidPacket("t1", "TEMPERATURE", "40", "CELSIUS", Instant.now()));
         jdbc.update("update outbox set created_at = ? where reading_id = ?",
                 Timestamp.from(Instant.now().minus(Duration.ofHours(25))), readingId);
 
@@ -191,7 +192,7 @@ class OutboxPollerIntegrationTest extends IntegrationTestBase {
     void stuckInProgressRowIsResetAndPublished() {
         when(kafkaTemplate.send(anyString(), anyString(), anyString()))
                 .thenReturn(CompletableFuture.completedFuture(new SendResult<>(null, null)));
-        UUID readingId = readingService.save(new ValidPacket("t1", "31", Instant.now()));
+        UUID readingId = readingService.save(new ValidPacket("t1", "TEMPERATURE", "31", "CELSIUS", Instant.now()));
         // Simulate a crash mid-send 20 s ago (stuck timeout is 10 s)
         jdbc.update("update outbox set status = 'in_progress', last_updated_at = ? where reading_id = ?",
                 Timestamp.from(Instant.now().minusSeconds(20)), readingId);
@@ -203,7 +204,7 @@ class OutboxPollerIntegrationTest extends IntegrationTestBase {
 
     @Test
     void recentInProgressRowIsLeftAlone() {
-        UUID readingId = readingService.save(new ValidPacket("t1", "31", Instant.now()));
+        UUID readingId = readingService.save(new ValidPacket("t1", "TEMPERATURE", "31", "CELSIUS", Instant.now()));
         jdbc.update("update outbox set status = 'in_progress', last_updated_at = ? where reading_id = ?",
                 Timestamp.from(Instant.now()), readingId);
 

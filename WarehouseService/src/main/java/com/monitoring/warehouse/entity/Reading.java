@@ -8,7 +8,7 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 
-/** D27: one generic readings table. Type and unit come from a join on sensor (D29). */
+/** D27: one generic readings table. D42: type and unit are stored on each row when it is received. */
 @Entity
 @Table(name = "readings")
 public class Reading {
@@ -18,13 +18,20 @@ public class Reading {
     @Column(name = "id")
     private UUID id;
 
-    /** D35: FK to sensor.sensor_id (declared in Liquibase). */
     @Column(name = "sensor_id", nullable = false)
     private String sensorId;
+
+    /** D42: from the listener the packet arrived on (D7). */
+    @Column(name = "sensor_type", nullable = false)
+    private String sensorType;
 
     /** D33: VARCHAR, stored exactly as received (D32: no unit conversion). */
     @Column(name = "value", nullable = false)
     private String value;
+
+    /** D42: from the listener config at receive time, e.g. CELSIUS or PERCENT. */
+    @Column(name = "unit", nullable = false)
+    private String unit;
 
     /** D13: server received time. */
     @Column(name = "received_at", nullable = false)
@@ -34,10 +41,12 @@ public class Reading {
         // for JPA
     }
 
-    public Reading(UUID id, String sensorId, String value, Instant receivedAt) {
+    public Reading(UUID id, String sensorId, String sensorType, String value, String unit, Instant receivedAt) {
         this.id = id;
         this.sensorId = sensorId;
+        this.sensorType = sensorType;
         this.value = value;
+        this.unit = unit;
         this.receivedAt = receivedAt;
     }
 
@@ -49,8 +58,16 @@ public class Reading {
         return sensorId;
     }
 
+    public String getSensorType() {
+        return sensorType;
+    }
+
     public String getValue() {
         return value;
+    }
+
+    public String getUnit() {
+        return unit;
     }
 
     public Instant getReceivedAt() {

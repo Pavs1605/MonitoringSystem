@@ -34,12 +34,11 @@ public interface OutboxRepository extends JpaRepository<OutboxEntry, UUID> {
             + "o.nextAttemptAt = :nextAttemptAt, o.lastUpdatedAt = :now where o.id = :id")
     int scheduleRetry(UUID id, OutboxStatus status, Instant nextAttemptAt, Instant now);
 
-    /** D28: the message is built by joining outbox -> readings -> sensor through the reference ids. */
+    /** D28/D42: the message is built from the outbox row and its reading only (type and unit as received). */
     @Query("select new com.monitoring.warehouse.dto.OutboxMessage("
-            + "o.id, r.id, r.sensorId, s.sensorType, r.value, s.unit, r.receivedAt, o.retryCount, o.createdAt) "
+            + "o.id, r.id, r.sensorId, r.sensorType, r.value, r.unit, r.receivedAt, o.retryCount, o.createdAt) "
             + "from OutboxEntry o "
             + "join Reading r on r.id = o.readingId "
-            + "join Sensor s on s.sensorId = r.sensorId "
             + "where o.id in :ids")
     List<OutboxMessage> findMessages(Collection<UUID> ids);
 }

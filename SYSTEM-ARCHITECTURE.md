@@ -6,7 +6,7 @@ The full decision logs are kept in each project's own document:
 | Part | Detailed decision log |
 |---|---|
 | Sensor simulators (TemperatureSensor, HumiditySensor) | [architecture.md](architecture.md) (D1–D38) |
-| WarehouseService | [WarehouseService/architecture.md](WarehouseService/architecture.md) (D1–D40) |
+| WarehouseService | [WarehouseService/architecture.md](WarehouseService/architecture.md) (D1–D42) |
 | CentralMonitoringService and MonitoringClient | [CentralMonitoringService/architecture.md](CentralMonitoringService/architecture.md) (D1–D39) |
 
 > **Core vs test tools.** The solution is the **WarehouseService** and the **CentralMonitoringService**. The sensor simulators (TemperatureSensor, HumiditySensor) only simulate devices and generate load for testing, and the MonitoringClient only stands in for a frontend. None of these three is part of the core; the core services work with any UDP sender (for example netcat) and any WebSocket client.
@@ -34,7 +34,7 @@ flowchart LR
     subgraph WH["WarehouseService w1 (Spring Boot, port 8080)"]
         U1["UDP listener :3344"]
         U2["UDP listener :3355"]
-        PH["Packet handler<br/>parse + validate<br/>(sensor cache)"]
+        PH["Packet handler<br/>parse + validate<br/>(type + unit from port)"]
         RS["ReadingService<br/>@Transactional<br/>reading + outbox row"]
         OP["Outbox poller<br/>every 1 s, batch 200,<br/>retry with backoff 1 s..60 s"]
     end
@@ -105,7 +105,7 @@ The same diagram as plain text, for viewers that do not render Mermaid:
 ## 3. End-to-end flow of one reading
 
 1. Sensor `t1` sends `sensor_id=t1; value=36` over UDP to `localhost:3344`.
-2. The WarehouseService parses the packet and checks it against the sensor cache: the sensor must be known and on the right port. Invalid packets are logged at WARN and dropped.
+2. The WarehouseService parses and validates the packet (strict format, numeric value). The port gives the sensor type and unit, which are stored with the reading (W-D42). Invalid packets are logged at WARN and dropped.
 3. In one transaction, the warehouse stores the reading in `warehouse.readings` (UUID v7 id, received time) and adds a `pending` row to `warehouse.outbox`.
 4. The outbox poller reads pending rows, joins `readings` and `sensor` to get the type and unit, and publishes JSON to `readings_sensor_temperature_topic` with key `w1:t1`.
 5. Central's `@KafkaListener` receives the record. ReadingProcessor validates it and looks up the threshold for `w1` + `t1`. It converts the value to the threshold's unit if needed and compares it with the threshold.
@@ -138,13 +138,13 @@ The same diagram as plain text, for viewers that do not render Mermaid:
 |---|---|
 | Stack | Spring Boot 3.5, Java 21, Maven, Spring Data JPA, Liquibase, Spring Kafka, Lombok (W-D1, W-D14) |
 | UDP | Two Reactor Netty `UdpServer`s on 3344 and 3355, with configurable host and ports. The sensor type comes from the port (W-D4–D7) |
-| Validation | Strict brief format. The sensor must be in the in-memory sensor cache and on its own port, and the value must be numeric (decimals allowed). Invalid packets get a WARN log (payload cut to 100 characters) and are dropped (W-D8–D11, W-D31) |
+| Validation | Strict brief format (a trailing line ending is accepted), and the value must be numeric (decimals allowed). Any sensor id is accepted; the port decides type and unit (W-D42). Invalid packets get a WARN log (payload cut to 100 characters) and are dropped (W-D8–D11, W-D31) |
 | Threading | The Netty event loop never blocks. The JPA save runs on virtual threads through `Mono.fromCallable(...).subscribeOn(...)`, and a per-packet `onErrorResume` keeps the listener alive (W-D22–D25) |
-| Storage | PostgreSQL, schema `warehouse`, with tables `sensor` (reference data seeded by Liquibase, sensor type and unit), `readings` (UUID v7, `value` as VARCHAR) and `outbox`. No unit conversion (W-D27–D35) |
+| Storage | PostgreSQL, schema `warehouse`, with tables `readings` (UUID v7, `sensor_type` and `unit` stored at receive time, `value` as VARCHAR) and `outbox`. Unit per port in config: CELSIUS (3344), PERCENT (3355). No unit conversion (W-D27–D35) |
 | Reliability | Outbox pattern: the reading row and the outbox row are written in one transaction (W-D18) |
 | Publishing | The outbox poller runs every 1 s and reads batches of 200 rows that are due. It sends in parallel, one attempt per row. A broker or network failure keeps the row `pending` and retries it after 1 s, 2 s, 4 s … up to 60 s, until Kafka is back. Only a message that can never be sent (not serialisable, too large) is marked `failed` and copied to `<topic>_dlq`. A row still unsent after 24 h is marked `failed` with an ERROR log. Rows stuck `in_progress` for over 10 s go back to pending (W-§8, W-D40) |
 | Kafka contract | One topic per sensor type, `readings_sensor_<type>_topic`, key `<warehouseId>:<sensorId>`, JSON `{readingId, warehouseId, sensorId, sensorType, value, unit, receivedAt}` (W-§8, C-D36, C-D39) |
-| Admin / health | `POST /admin/sensors/refresh` reloads the sensor cache, and Actuator provides `health` (W-D34, W-D39) |
+| Health | Actuator provides `health` (W-D39). The sensor table and its refresh endpoint were removed (W-D42) |
 
 ### 4.3 Kafka
 
@@ -197,7 +197,7 @@ The same diagram as plain text, for viewers that do not render Mermaid:
 |---|---|
 | TemperatureSensor → warehouse | UDP 3344 (dummy receiver: same port) |
 | HumiditySensor → warehouse | UDP 3355 (dummy receiver: same port) |
-| WarehouseService HTTP | 8080: `POST /admin/sensors/refresh`, `GET /actuator/health` |
+| WarehouseService HTTP | 8080: `GET /actuator/health` |
 | PostgreSQL | 5432, database `postgres`, schema `warehouse` |
 | Kafka | 9092 (local broker) |
 | Second warehouse (profile `w2`) | UDP 4344 / 4355, HTTP 8081, database `warehouse_w2` (W-D41) |
@@ -219,5 +219,6 @@ Step-by-step test of the complete flow (manual UDP commands, expected logs, Fahr
 
 - One instance per warehouse (a second warehouse `w2` is supported, W-D41). Several instances of the *same* warehouse would need the poller to coordinate, for example with ShedLock or `FOR UPDATE SKIP LOCKED`.
 - No alert when a sensor stops sending (staleness).
+- The unit is fixed per UDP port (CELSIUS / PERCENT); a unit inside the packet is a future improvement. Unknown sensor ids are accepted (no allow-list, W-D42).
 - Bad-packet logging is not rate-limited.
 - The live feed has no catch-up for clients that were disconnected.
